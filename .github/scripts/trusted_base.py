@@ -8,14 +8,16 @@ section in its description with some text that is not a template comment.
 CI runs this from the base branch's checkout, so a PR is judged by the
 script and the CODEOWNERS list it would change, never by its own copies.
 
-A core maintainer may merge their own core PR with no second review
-(branch protection lets the core-maintainers team bypass review). So a PR
-by a core maintainer, other than the owner, also fails here when it touches a
-path whose CODEOWNERS line does not name @openrattleorg/core-maintainers:
-.github/, tools/, build files and the rest of the owner's paths. The owner
-lands those. The core maintainers are read from the base's MAINTAINERS.
+A core maintainer may merge any PR with no second review (the ruleset lets
+the core-maintainers team bypass code-owner review). So a PR by anyone, the
+owner included, also fails here when it touches a path whose CODEOWNERS line
+does not name @openrattleorg/core-maintainers: .github/, tools/, MAINTAINERS,
+AGENTS.md, the site, the license, toolchain pins and the rest of the owner's
+paths. Judging the author would leave a hole: a core maintainer could merge
+a second account's PR, or push to the owner's PR and merge it. Only the owner
+lands these, with an admin merge (tools/maintainer/land-pr.sh).
 
-Usage: trusted_base.py BASE_REV HEAD_REV   (PR body in $PR_BODY, author in $PR_AUTHOR)
+Usage: trusted_base.py BASE_REV HEAD_REV   (PR body in $PR_BODY)
        trusted_base.py --paths FILE...     (print the trusted ones; for tests)
 """
 import os
@@ -159,15 +161,13 @@ def main(argv):
     if files is None:
         print("trusted-base: the PR does not merge cleanly into its base; merge main into it first")
         return 1
-    author = os.environ.get("PR_AUTHOR", "").lower()
-    if author in core_maintainers():
-        alone = owner_only(files)
-        if alone:
-            for f in alone[:50]:
-                print(f"  {f}")
-            print(f"::error::@{author} is a core maintainer and may merge their own core PRs, but "
-                  "these paths are the owner's: the owner lands this PR (MAINTAINERS, core maintainers).")
-            return 1
+    alone = owner_only(files)
+    if alone:
+        for f in alone[:50]:
+            print(f"  {f}")
+        print("::error::These paths are the owner's alone, whoever wrote the PR: the owner lands it "
+              "with an admin merge (MAINTAINERS, core maintainers; tools/maintainer/land-pr.sh).")
+        return 1
     hit = [f for f in files if trusted(f, pats)]
     print(f"trusted-base: {len(files)} files changed, {len(hit)} in the trusted base")
     if not hit:
