@@ -25,6 +25,7 @@ structure SpecState where
   passed : Nat := 0
   failed : Nat := 0
   skipped : Nat := 0
+  invalidDecoded : Nat := 0
 
 /-- Build the standard WebAssembly `spectest` host module in an empty store. -/
 def initSpecState : SpecState :=
@@ -136,6 +137,9 @@ def parseExpectedVal (j : Json) : ExpectedVal :=
         | some v => .exact (.i64 v)
         | none => .unsupported s!"non-numeric i64 expected: {s}"
       | .error _ => .unsupported "missing i64 expected value"
+    -- Both "nan:canonical" and "nan:arithmetic" accept any NaN while
+    -- floating-point arithmetic is out of scope; when float arithmetic is
+    -- added, "nan:canonical" will need an exact canonical payload check.
     | "f32" =>
       match j.getObjValAs? String "value" with
       | .ok "nan:canonical" | .ok "nan:arithmetic" => .nanAny false
@@ -185,31 +189,47 @@ def lookupTargetMod (st : SpecState) (modName? : Option String) : Except String 
     | some (_, none, reason) => .error s!"SKIP:{reason}"
     | none => .error s!"unknown module: {name}"
 
-def runAction (st : SpecState) (action : Json) (fuel : Nat) : Except String (Store × List Val) := do
-  let actType ← action.getObjValAs? String "type"
-  let field ← action.getObjValAs? String "field"
-  let modName? := (action.getObjValAs? String "module").toOption
-  let mi ← lookupTargetMod st modName?
-  match actType with
-  | "invoke" =>
-    let argsArr ← match action.getObjVal? "args" with
-      | .ok (.arr xs) => .ok xs
-      | _ => .ok #[]
-    let mut args : List Val := []
-    for a in argsArr do
-      match parseArgVal a with
-      | .ok v => args := args ++ [v]
-      | .error msg => throw s!"SKIP:{msg}"
-    match invokeExport st.store mi field args fuel with
-    | .ok store' res => .ok (store', res)
-    | .trap _ msg => throw s!"TRAP:{msg}"
-    | .unsupported _ msg => throw s!"SKIP:{msg}"
-    | .outOfFuel _ => throw "TRAP:out of fuel"
-  | "get" =>
-    match getExportGlobal st.store mi field with
-    | some v => .ok (st.store, [v])
-    | none => throw s!"unknown exported global: {field}"
-  | other => throw s!"SKIP:unsupported action type {other}"
+inductive ActionResult where
+  | ok (store : Store) (vals : List Val)
+  | trap (msg : String)
+  | outOfFuel
+  | skip (reason : String)
+  | err (msg : String)
+
+def runAction (st : SpecState) (action : Json) (fuel : Nat) : ActionResult :=
+  match action.getObjValAs? String "type" with
+  | .error err => .err s!"missing action type: {err}"
+  | .ok actType =>
+    match action.getObjValAs? String "field" with
+    | .error err => .err s!"missing action field: {err}"
+    | .ok field =>
+      let modName? := (action.getObjValAs? String "module").toOption
+      match lookupTargetMod st modName? with
+      | .error msg =>
+        if msg.startsWith "SKIP:" then .skip (msg.drop 5).toString
+        else .err msg
+      | .ok mi =>
+        match actType with
+        | "invoke" =>
+          let argsArr := match action.getObjVal? "args" with
+            | .ok (.arr xs) => xs
+            | _ => #[]
+          match argsArr.toList.mapM parseArgVal with
+          | .error msg => .skip msg
+          | .ok args =>
+            match mi.findExport field with
+            | some (.func addr) =>
+              match invokeFuncAddr st.store addr args fuel with
+              | .ok store' res => .ok store' res
+              | .trap _ msg => .trap msg
+              | .unsupported _ msg => .skip msg
+              | .outOfFuel _ => .outOfFuel
+            | _ => .err s!"unknown exported function: {field}"
+        | "get" =>
+          match getExportGlobal st.store mi field with
+          | some v => .ok st.store [v]
+          | none => .err s!"unknown exported global: {field}"
+        | other => .skip s!"unsupported action type {other}"
 
 def readWasmFile (baseDir : System.FilePath) (filename : String) : IO ByteArray :=
   IO.FS.readBinFile (baseDir / filename)
@@ -356,6 +376,21 @@ def main (args : List String) : IO UInt32 := do
                     failed := st.failed + 1
                   }
                   IO.println s!"FAIL line {line} ({fname}): instantiation trap: {msg}"
+                | .error (.outOfFuel st') =>
+                  st := { st with
+                    store := st'
+                    currentMod := none
+                    currentSkipped := false
+                    failed := st.failed + 1
+                  }
+                  IO.println s!"FAIL line {line} ({fname}): instantiation ran out of fuel"
+                | .error (.internal msg) =>
+                  st := { st with
+                    currentMod := none
+                    currentSkipped := false
+                    failed := st.failed + 1
+                  }
+                  IO.println s!"FAIL line {line} ({fname}): instantiation internal error: {msg}"
                 | .ok (store', mi) =>
                   st := { st with
                     store := store'
@@ -389,13 +424,17 @@ def main (args : List String) : IO UInt32 := do
       | .error _ => st := { st with failed := st.failed + 1 }
       | .ok act =>
         match runAction st act fuel with
-        | .ok (store', _) => st := { st with store := store', passed := st.passed + 1 }
-        | .error msg =>
-          if msg.startsWith "SKIP:" then
-            st := { st with skipped := st.skipped + 1 }
-          else
-            st := { st with failed := st.failed + 1 }
-            IO.println s!"FAIL line {line}: action failed: {msg}"
+        | .ok store' _ => st := { st with store := store', passed := st.passed + 1 }
+        | .skip _ => st := { st with skipped := st.skipped + 1 }
+        | .trap msg =>
+          st := { st with failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: action trapped: {msg}"
+        | .outOfFuel =>
+          st := { st with failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: action ran out of fuel"
+        | .err msg =>
+          st := { st with failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: action failed: {msg}"
 
     | "assert_return" =>
       match cmd.getObjVal? "action" with
@@ -411,13 +450,9 @@ def main (args : List String) : IO UInt32 := do
           st := { st with skipped := st.skipped + 1 }
         else
           match runAction st act fuel with
-          | .error msg =>
-            if msg.startsWith "SKIP:" then
-              st := { st with skipped := st.skipped + 1 }
-            else
-              st := { st with failed := st.failed + 1 }
-              IO.println s!"FAIL line {line}: assert_return got {msg}"
-          | .ok (store', actual) =>
+          | .skip _ =>
+            st := { st with skipped := st.skipped + 1 }
+          | .ok store' actual =>
             let ok := actual.length == expected.length &&
               (actual.zip expected).all (fun (a, e) => matchesExpected a e)
             if ok then
@@ -425,23 +460,61 @@ def main (args : List String) : IO UInt32 := do
             else
               st := { st with store := store', failed := st.failed + 1 }
               IO.println s!"FAIL line {line}: assert_return mismatch: actual={repr actual}"
+          | .trap msg =>
+            st := { st with failed := st.failed + 1 }
+            IO.println s!"FAIL line {line}: assert_return trapped: {msg}"
+          | .outOfFuel =>
+            st := { st with failed := st.failed + 1 }
+            IO.println s!"FAIL line {line}: assert_return ran out of fuel"
+          | .err msg =>
+            st := { st with failed := st.failed + 1 }
+            IO.println s!"FAIL line {line}: assert_return failed: {msg}"
 
-    | "assert_trap" | "assert_exhaustion" =>
+    | "assert_trap" =>
       match cmd.getObjVal? "action" with
       | .error _ => st := { st with failed := st.failed + 1 }
       | .ok act =>
+        let expectedText := (cmd.getObjValAs? String "text").toOption.getD ""
         match runAction st act fuel with
-        | .error msg =>
-          if msg.startsWith "TRAP:" then
+        | .trap actualMsg =>
+          if expectedText.isEmpty || actualMsg.startsWith expectedText then
             st := { st with passed := st.passed + 1 }
-          else if msg.startsWith "SKIP:" then
-            st := { st with skipped := st.skipped + 1 }
           else
             st := { st with failed := st.failed + 1 }
-            IO.println s!"FAIL line {line}: {cmdType} got unexpected error: {msg}"
-        | .ok (store', res) =>
+            IO.println s!"FAIL line {line}: assert_trap expected {repr expectedText}, actual {repr actualMsg}"
+        | .ok store' res =>
           st := { st with store := store', failed := st.failed + 1 }
-          IO.println s!"FAIL line {line}: {cmdType} expected trap, got {repr res}"
+          IO.println s!"FAIL line {line}: assert_trap expected trap, got {repr res}"
+        | .outOfFuel =>
+          st := { st with failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: assert_trap ran out of fuel"
+        | .skip _ => st := { st with skipped := st.skipped + 1 }
+        | .err msg =>
+          st := { st with failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: assert_trap got error: {msg}"
+
+    | "assert_exhaustion" =>
+      match cmd.getObjVal? "action" with
+      | .error _ => st := { st with failed := st.failed + 1 }
+      | .ok act =>
+        let expectedText := (cmd.getObjValAs? String "text").toOption.getD "call stack exhausted"
+        match runAction st act fuel with
+        | .trap actualMsg =>
+          if actualMsg == "call stack exhausted" && actualMsg.startsWith expectedText then
+            st := { st with passed := st.passed + 1 }
+          else
+            st := { st with failed := st.failed + 1 }
+            IO.println s!"FAIL line {line}: assert_exhaustion expected {repr expectedText}, actual {repr actualMsg}"
+        | .ok store' res =>
+          st := { st with store := store', failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: assert_exhaustion expected trap, got {repr res}"
+        | .outOfFuel =>
+          st := { st with failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: assert_exhaustion ran out of fuel"
+        | .skip _ => st := { st with skipped := st.skipped + 1 }
+        | .err msg =>
+          st := { st with failed := st.failed + 1 }
+          IO.println s!"FAIL line {line}: assert_exhaustion got error: {msg}"
 
     | "assert_invalid" =>
       let modType := (cmd.getObjValAs? String "module_type").toOption.getD "binary"
@@ -458,7 +531,10 @@ def main (args : List String) : IO UInt32 := do
             st := { st with skipped := st.skipped + 1 }
           | .error (.malformed _) =>
             -- Some invalid modules are caught during decoding (e.g. invalid opcode/limits)
-            st := { st with passed := st.passed + 1 }
+            st := { st with
+              passed := st.passed + 1
+              invalidDecoded := st.invalidDecoded + 1
+            }
           | .ok m =>
             match validateModule m with
             | .error (.invalid _) => st := { st with passed := st.passed + 1 }
@@ -515,6 +591,12 @@ def main (args : List String) : IO UInt32 := do
                 | .error (.trap _ msg) =>
                   st := { st with failed := st.failed + 1 }
                   IO.println s!"FAIL line {line} ({fname}): assert_unlinkable trapped instead of link error: {msg}"
+                | .error (.outOfFuel _) =>
+                  st := { st with failed := st.failed + 1 }
+                  IO.println s!"FAIL line {line} ({fname}): assert_unlinkable ran out of fuel"
+                | .error (.internal msg) =>
+                  st := { st with failed := st.failed + 1 }
+                  IO.println s!"FAIL line {line} ({fname}): assert_unlinkable internal error: {msg}"
                 | .ok _ =>
                   st := { st with failed := st.failed + 1 }
                   IO.println s!"FAIL line {line} ({fname}): assert_unlinkable module linked"
@@ -524,6 +606,7 @@ def main (args : List String) : IO UInt32 := do
       if modType != "binary" then
         st := { st with skipped := st.skipped + 1 }
       else
+        let expectedText := (cmd.getObjValAs? String "text").toOption.getD ""
         match cmd.getObjValAs? String "filename" with
         | .error _ => st := { st with failed := st.failed + 1 }
         | .ok fname =>
@@ -545,8 +628,19 @@ def main (args : List String) : IO UInt32 := do
                 st := { st with skipped := st.skipped + 1 }
               | none =>
                 match instantiate st.store m (mkImportEnv st) fuel with
-                | .error (.trap st' _) =>
-                  st := { st with store := st', passed := st.passed + 1 }
+                | .error (.trap st' actualMsg) =>
+                  st := { st with store := st' }
+                  if expectedText.isEmpty || actualMsg.startsWith expectedText then
+                    st := { st with passed := st.passed + 1 }
+                  else
+                    st := { st with failed := st.failed + 1 }
+                    IO.println s!"FAIL line {line} ({fname}): assert_uninstantiable expected {repr expectedText}, actual {repr actualMsg}"
+                | .error (.outOfFuel st') =>
+                  st := { st with store := st', failed := st.failed + 1 }
+                  IO.println s!"FAIL line {line} ({fname}): assert_uninstantiable ran out of fuel"
+                | .error (.internal msg) =>
+                  st := { st with failed := st.failed + 1 }
+                  IO.println s!"FAIL line {line} ({fname}): assert_uninstantiable internal error: {msg}"
                 | .error (.unsupported _) => st := { st with skipped := st.skipped + 1 }
                 | .error (.link msg) =>
                   st := { st with failed := st.failed + 1 }
@@ -559,5 +653,5 @@ def main (args : List String) : IO UInt32 := do
       -- Post-MVP script commands (e.g. module_definition, module_instance, assert_exception)
       st := { st with skipped := st.skipped + 1 }
 
-  IO.println s!"SUMMARY passed={st.passed} failed={st.failed} skipped={st.skipped}"
+  IO.println s!"SUMMARY passed={st.passed} failed={st.failed} skipped={st.skipped} invalid_at_decode={st.invalidDecoded}"
   return if st.failed > 0 then 1 else 0

@@ -21,9 +21,9 @@ def runExport (store : Store) (mi : ModuleInst) (name : String) (args : List Val
   | _ => none
 
 def trapsOnExport (store : Store) (mi : ModuleInst) (name : String) (args : List Val)
-    (fuel : Nat := 200) (maxDepth : Nat := 64) : Bool :=
+    (expectedMsg : String) (fuel : Nat := 200) (maxDepth : Nat := 64) : Bool :=
   match invokeExport store mi name args fuel maxDepth with
-  | .trap _ _ => true
+  | .trap _ msg => msg == expectedMsg
   | _ => false
 
 def ftII : FuncType := { params := [.i32, .i32], results := [.i32] }
@@ -69,13 +69,13 @@ theorem execRemSNeg :
 
 -- INT_MIN / -1 traps, while INT_MIN % -1 = 0
 theorem execDivSOverflowTrap :
-    trapsOnExport arithStore arithModInst "div_s" [.i32 0x80000000, .i32 0xFFFFFFFF] = true := by decide
+    trapsOnExport arithStore arithModInst "div_s" [.i32 0x80000000, .i32 0xFFFFFFFF] "integer overflow" = true := by decide
 
 theorem execRemSMinNegOne :
     runExport arithStore arithModInst "rem_s" [.i32 0x80000000, .i32 0xFFFFFFFF] = some [.i32 0] := by decide
 
 theorem execDivZeroTrap :
-    trapsOnExport arithStore arithModInst "div_s" [.i32 10, .i32 0] = true := by decide
+    trapsOnExport arithStore arithModInst "div_s" [.i32 10, .i32 0] "integer divide by zero" = true := by decide
 
 -- rotl(0x80000001, 1) = 0x00000003
 theorem execRotl :
@@ -170,7 +170,7 @@ theorem execMemLESign :
 
 -- Out-of-bounds memory access (65536 - 2 + 4 > 65536) must trap
 theorem execMemOOBTrap :
-    trapsOnExport memStore memModInst "load" [.i32 65534] = true := by decide
+    trapsOnExport memStore memModInst "load" [.i32 65534] "out of bounds memory access" = true := by decide
 
 theorem execMemGrowLimit :
     runExport memStore memModInst "grow_fail" [] = some [.i32 0xFFFFFFFF] := by decide
@@ -196,10 +196,10 @@ theorem execCallIndirectOk :
     runExport indirectStore indirectModInst "dispatch" [.i32 0] = some [.i32 15] := by decide
 
 theorem execCallIndirectTypeMismatch :
-    trapsOnExport indirectStore indirectModInst "dispatch" [.i32 1] = true := by decide
+    trapsOnExport indirectStore indirectModInst "dispatch" [.i32 1] "indirect call type mismatch" = true := by decide
 
 theorem execCallIndirectUninit :
-    trapsOnExport indirectStore indirectModInst "dispatch" [.i32 2] = true := by decide
+    trapsOnExport indirectStore indirectModInst "dispatch" [.i32 2] "uninitialized element" = true := by decide
 
 -- Infinite recursion hits call stack exhaustion trap
 def recurseModInst : ModuleInst := {
@@ -213,6 +213,6 @@ def recurseStore : Store := {
 }
 
 theorem execStackExhaustion :
-    trapsOnExport recurseStore recurseModInst "boom" [] 200 8 = true := by decide
+    trapsOnExport recurseStore recurseModInst "boom" [] "call stack exhausted" 200 8 = true := by decide
 
 end WasmTest

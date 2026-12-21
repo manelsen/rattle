@@ -20,6 +20,8 @@ inductive InstError where
   | link (msg : String)
   | trap (store : Store) (msg : String)
   | unsupported (msg : String)
+  | outOfFuel (store : Store)
+  | internal (msg : String)
 
 /-- Import environment resolving `(moduleName, fieldName)` to an `ExternVal`. -/
 abbrev ImportEnv := String → String → Option ExternVal
@@ -114,7 +116,7 @@ def instantiate (store : Store) (m : Module) (env : ImportEnv)
   let impGlobalAddrs := globalAddrs
   for g in m.globals do
     match evalConstExpr st impGlobalAddrs g.init with
-    | none => throw (.trap st "invalid global initializer")
+    | none => throw (.internal "invalid global initializer")
     | some v =>
       globalAddrs := globalAddrs.push st.globals.size
       st := { st with globals := st.globals.push { gt := g.gt, val := v } }
@@ -129,7 +131,7 @@ def instantiate (store : Store) (m : Module) (env : ImportEnv)
       | .mem idx => memAddrs[idx]?.map .mem
       | .global idx => globalAddrs[idx]?.map .global
     match ev? with
-    | none => throw (.trap st "invalid export index")
+    | none => throw (.internal "invalid export index")
     | some ev => exports := exports ++ [{ name := exp.name, val := ev }]
 
   let modInst : ModuleInst := {
@@ -144,7 +146,7 @@ def instantiate (store : Store) (m : Module) (env : ImportEnv)
   -- Allocate defined functions with a reference to `modInst`
   for f in m.funcs do
     match types[f.typeIdx]? with
-    | none => throw (.trap st "invalid function type index")
+    | none => throw (.internal "invalid function type index")
     | some ft =>
       st := { st with funcs := st.funcs.push (.wasm ft modInst f.locals f.body) }
 
@@ -153,51 +155,51 @@ def instantiate (store : Store) (m : Module) (env : ImportEnv)
     match evalConstExpr st globalAddrs seg.offset with
     | some (.i32 off) =>
       match tableAddrs[seg.tableIdx]? with
-      | none => throw (.trap st "unknown table in element segment")
+      | none => throw (.internal "unknown table in element segment")
       | some tblAddr =>
         match st.tables[tblAddr]? with
-        | none => throw (.trap st "unknown table address")
+        | none => throw (.internal "unknown table address")
         | some tbl =>
           if off.toNat + seg.funcIdxs.length > tbl.elem.size then
             throw (.trap st "out of bounds table access")
           let resolved ← seg.funcIdxs.mapM fun fi =>
             match funcAddrs[fi]? with
             | some fa => pure fa
-            | none => throw (.trap st "unknown function in element segment")
+            | none => throw (.internal "unknown function in element segment")
           let mut elemArr := tbl.elem
           let mut i := 0
           for fa in resolved do
             elemArr := elemArr.set! (off.toNat + i) (some fa)
             i := i + 1
           st := { st with tables := st.tables.set! tblAddr { tbl with elem := elemArr } }
-    | _ => throw (.trap st "invalid element offset")
+    | _ => throw (.internal "invalid element offset")
 
   -- 4. Apply active data segments sequentially, writing each immediately
   for seg in m.datas do
     match evalConstExpr st globalAddrs seg.offset with
     | some (.i32 off) =>
       match memAddrs[seg.memIdx]? with
-      | none => throw (.trap st "unknown memory in data segment")
+      | none => throw (.internal "unknown memory in data segment")
       | some memAddr =>
         match st.mems[memAddr]? with
-        | none => throw (.trap st "unknown memory address")
+        | none => throw (.internal "unknown memory address")
         | some mem =>
           match mem.writeBytes off.toNat seg.bytes with
           | none => throw (.trap st "out of bounds memory access")
           | some mem' => st := { st with mems := st.mems.set! memAddr mem' }
-    | _ => throw (.trap st "invalid data offset")
+    | _ => throw (.internal "invalid data offset")
 
   -- 5. Execute start function if present
   match m.start with
   | none => pure (st, modInst)
   | some sIdx =>
     match funcAddrs[sIdx]? with
-    | none => throw (.trap st "unknown start function")
+    | none => throw (.internal "unknown start function")
     | some addr =>
       match invokeFuncAddr st addr [] startFuel with
       | .ok st' _ => pure (st', modInst)
       | .trap st' msg => throw (.trap st' msg)
       | .unsupported _ msg => throw (.unsupported msg)
-      | .outOfFuel st' => throw (.trap st' "start function out of fuel")
+      | .outOfFuel st' => throw (.outOfFuel st')
 
 end Wasm

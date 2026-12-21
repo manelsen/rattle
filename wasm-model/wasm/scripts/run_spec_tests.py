@@ -91,7 +91,7 @@ SKIP_FILES = {
     "names.wast": None,
 }
 
-SUMMARY_RE = re.compile(r"SUMMARY passed=(\d+) failed=(\d+) skipped=(\d+)")
+SUMMARY_RE = re.compile(r"SUMMARY passed=(\d+) failed=(\d+) skipped=(\d+)(?: invalid_at_decode=(\d+))?")
 
 
 def skip_reason_for(name: str):
@@ -126,9 +126,12 @@ def main() -> int:
     total_passed = 0
     total_failed = 0
     total_skipped = 0
+    total_invalid_at_decode = 0
     files_run = 0
     files_skipped = 0
+    files_conv_failed = 0
     failed_files = []
+    conv_failed_files = []
 
     with tempfile.TemporaryDirectory(prefix="wasm-spec-") as tmp:
         tmp_path = Path(tmp)
@@ -148,9 +151,11 @@ def main() -> int:
                 text=True,
             )
             if conv.returncode != 0:
-                files_skipped += 1
+                files_conv_failed += 1
+                detail = conv.stderr.strip().splitlines()[-1] if conv.stderr.strip() else "unknown"
+                conv_failed_files.append((wast.name, detail))
                 if args.verbose:
-                    print(f"SKIP {wast.name}: wasm-tools conversion failed ({conv.stderr.strip().splitlines()[-1] if conv.stderr.strip() else 'unknown'})")
+                    print(f"CONV_FAIL {wast.name}: {detail}")
                 continue
 
             run = subprocess.run(
@@ -166,10 +171,12 @@ def main() -> int:
                 continue
 
             p, f, s = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            invalid_at_decode = int(m.group(4) or 0)
             files_run += 1
             total_passed += p
             total_failed += f
             total_skipped += s
+            total_invalid_at_decode += invalid_at_decode
             status = "PASS" if f == 0 else "FAIL"
             print(f"{status:4s} {wast.name:30s} passed={p:4d} failed={f:4d} skipped={s:4d}")
             if f > 0:
@@ -181,7 +188,9 @@ def main() -> int:
 
     print("-" * 72)
     print(f"TOTAL files_run={files_run} files_skipped={files_skipped} "
-          f"passed={total_passed} failed={total_failed} skipped={total_skipped}")
+          f"files_conv_failed={files_conv_failed} passed={total_passed} "
+          f"failed={total_failed} skipped={total_skipped} "
+          f"invalid_at_decode={total_invalid_at_decode}")
     return 1 if total_failed > 0 else 0
 
 

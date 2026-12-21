@@ -57,12 +57,16 @@ executable.
 | `files_run` | 106 |
 | Files with passing assertions | 65 |
 | Files with all assertions skipped | 41 |
+| `files_conv_failed` | 0 |
+| `invalid_at_decode` | 8 |
 | `files_skipped` | 153 |
 | `passed` | 6069 |
 | `failed` | 0 |
 | `skipped` | 8739 |
 
 Skipped assertions are reported separately and are not included in `passed`.
+The `assert_trap`, `assert_exhaustion`, and `assert_uninstantiable` checks verify
+expected trap-message prefixes and reject `outOfFuel` and internal errors.
 
 ### Key per-file results
 
