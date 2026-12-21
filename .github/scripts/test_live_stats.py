@@ -316,6 +316,10 @@ class Page(unittest.TestCase):
             "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
             "font-src https://fonts.gstatic.com; img-src 'self' data:; "
             "connect-src 'self' https://raw.githubusercontent.com; frame-ancestors 'none'; base-uri 'self'; "
+            "form-action 'none'; object-src 'none'",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://fonts.googleapis.com; "
+            "font-src https://fonts.gstatic.com; img-src 'self' data:; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
             "form-action 'none'; object-src 'none'"])
         self.assertNotIn("api.github.com", text)
 

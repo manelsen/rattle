@@ -15,9 +15,14 @@
   X-Frame-Options: DENY
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com; frame-ancestors 'none'; base-uri 'self'; form-action 'none'; object-src 'none'
 
+/check*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'; object-src 'none'
+
 /*.css
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 /*.js
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/*.wasm
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 /*.svg
   Cache-Control: public, max-age=604800, stale-while-revalidate=2592000

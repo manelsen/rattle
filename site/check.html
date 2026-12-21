@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnTT proof checker in the browser | Open Rattle</title>
+<meta name="description" content="Run the AnTT proof checker directly in your browser via WebAssembly (WASI Preview 1). Check .core.antt proof files locally with no installation.">
+<link rel="canonical" href="https://openrattle.org/check">
+<meta name="robots" content="index, follow">
+<meta name="theme-color" content="#1b1b1b">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&amp;family=Fira+Mono&amp;family=Fira+Sans:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<link rel="stylesheet" href="/style.css?v=7052e18b61">
+<link rel="stylesheet" href="/check.css?v=7bb6f72f60">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the checker</a>
+<nav class="top" aria-label="Primary">
+  <div class="wrap">
+    <a class="brand" href="/">
+      <img src="/logo.svg" alt="" width="32" height="32">
+      <span>Open Rattle</span>
+    </a>
+    <ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/check" aria-current="page">Checker</a></li>
+      <li><a href="https://github.com/openrattleorg/rattle">GitHub</a></li>
+      <li><a href="/discord/">Discord</a></li>
+    </ul>
+  </div>
+</nav>
+
+<main id="main" class="checker-main">
+  <div class="wrap">
+    <header class="checker-header">
+      <h1>AnTT browser checker</h1>
+      <p class="checker-lead">
+        Verify <code>.core.antt</code> proofs locally inside WebAssembly with
+        <code>antt-core</code> (<code>--kernel new -j 1</code>). Nothing leaves your browser.
+      </p>
+      <div class="wasm-status-bar">
+        <span id="wasm-badge" class="badge badge-loading">Loading antt-core.wasm…</span>
+        <span id="wasm-size" class="wasm-size">Budget: &le; 6.5 MiB raw / &le; 2.5 MiB gzipped</span>
+      </div>
+    </header>
+
+    <section id="wasm-fallback" class="fallback-panel" hidden>
+      <h2>Load a local <code>antt-core.wasm</code></h2>
+      <p>
+        <code>/antt-core.wasm</code> is not hosted on this server yet. Build it from the
+        repository (see <code>antt/docs/wasm-checker.md</code>) and select the file below:
+      </p>
+      <pre><code>cd antt
+RUSTFLAGS="-C panic=unwind -C target-feature=+exception-handling -C link-arg=-zstack-size=4194304" \
+  cargo build --release -Z build-std=std,panic_unwind --target wasm32-wasip1 -p antt-core</code></pre>
+      <label class="file-picker">
+        <span>Choose <code>antt-core.wasm</code>:</span>
+        <input id="wasm-file" type="file" accept=".wasm,application/wasm">
+      </label>
+    </section>
+
+    <section class="checker-workspace" aria-label="Proof editor and output">
+      <div class="checker-toolbar">
+        <label for="example-select" class="toolbar-label">Example:</label>
+        <select id="example-select" class="example-select"></select>
+        <button id="check-btn" type="button" class="button small" disabled>Check proof</button>
+        <span class="shortcut-hint">Ctrl/Cmd + Enter</span>
+      </div>
+
+      <label for="proof-source" class="sr-only">AnTT core proof source</label>
+      <textarea id="proof-source" class="proof-editor" spellcheck="false" rows="18"></textarea>
+
+      <div id="result-banner" class="result-banner result-idle" role="status" aria-live="polite">
+        <strong id="result-label">Ready</strong>
+        <span id="result-meta">Pick an example or edit the source, then click Check proof.</span>
+      </div>
+
+      <div class="output-grid">
+        <div class="output-card">
+          <h2>Standard output</h2>
+          <pre id="stdout-pre" class="output-pre">(empty)</pre>
+        </div>
+        <div class="output-card">
+          <h2>Standard error</h2>
+          <pre id="stderr-pre" class="output-pre">(empty)</pre>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script type="module" src="/checker.js?v=72b7870c75"></script>
+</body>
+</html>
