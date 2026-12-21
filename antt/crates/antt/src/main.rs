@@ -10,6 +10,7 @@
 /// (asking made run time depend on the node's memory
 /// fragmentation by an order of magnitude). A property of this binary, not of the kernel, which
 /// allocates through whatever its host installs.
+#[cfg(not(target_arch = "wasm32"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

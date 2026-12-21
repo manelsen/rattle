@@ -253,6 +253,79 @@ mod libc {
     }
 }
 
+/// wasm32 has not these: memory is the module's own linear memory. Everything is zeroed when allocated.
+#[cfg(all(target_arch = "wasm32", not(miri)))]
+mod libc {
+    pub use ::libc::{c_int, c_void};
+    use std::alloc::{Layout, alloc_zeroed, dealloc};
+
+    pub const MAP_FAILED: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
+    pub const MAP_PRIVATE: c_int = 0;
+    pub const MAP_ANON: c_int = 0;
+    pub const MAP_NORESERVE: c_int = 0;
+    pub const PROT_READ: c_int = 0;
+    pub const PROT_WRITE: c_int = 0;
+    pub const MADV_FREE: c_int = 0;
+    pub const RLIMIT_AS: c_int = 0;
+    pub const RLIMIT_DATA: c_int = 0;
+    pub const _SC_PAGESIZE: c_int = 0;
+
+    #[expect(non_camel_case_types)]
+    pub struct rlimit {
+        pub rlim_cur: u64,
+        #[expect(dead_code)]
+        pub rlim_max: u64,
+    }
+
+    const ALIGN: usize = 65536;
+    const MOST: usize = 64 << 20;
+
+    pub unsafe fn mmap(
+        at: *mut c_void,
+        len: usize,
+        _: c_int,
+        _: c_int,
+        _: c_int,
+        _: i64,
+    ) -> *mut c_void {
+        if !at.is_null() || len == 0 || len > MOST {
+            return MAP_FAILED;
+        }
+        let Ok(layout) = Layout::from_size_align(len, ALIGN) else {
+            return MAP_FAILED;
+        };
+        // SAFETY: `len` is nonzero and `layout` is a valid layout.
+        let p = unsafe { alloc_zeroed(layout) };
+        if p.is_null() { MAP_FAILED } else { p.cast() }
+    }
+
+    pub unsafe fn munmap(at: *mut c_void, len: usize) -> c_int {
+        if at.is_null() || len == 0 {
+            return -1;
+        }
+        let Ok(layout) = Layout::from_size_align(len, ALIGN) else {
+            return -1;
+        };
+        // SAFETY: `at` came from `mmap` with the same `len` and alignment.
+        unsafe { dealloc(at.cast(), layout) };
+        0
+    }
+
+    pub unsafe fn madvise(_: *mut c_void, _: usize, _: c_int) -> c_int {
+        0
+    }
+
+    pub unsafe fn getrlimit(_: c_int, limit: *mut rlimit) -> c_int {
+        // SAFETY: `limit` is the caller's valid, aligned pointer.
+        unsafe { (*limit).rlim_cur = 128 << 20 };
+        0
+    }
+
+    pub unsafe fn sysconf(_: c_int) -> i64 {
+        ALIGN as i64
+    }
+}
+
 /// The bytes that the process may map, or those that it may write if they are fewer.
 pub fn address_space() -> usize {
     let [all, written] = [libc::RLIMIT_AS, libc::RLIMIT_DATA].map(|resource| {

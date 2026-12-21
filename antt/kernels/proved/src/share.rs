@@ -14,7 +14,9 @@ impl Share {
     /// The more heaps the process has, the less the next one gets.
     pub fn take() -> Share {
         Share {
-            bytes: ((1 << 45) / (8 + 4 * HEAPS.fetch_add(1, Relaxed))).clamp(1 << 20, 1 << 37)
+            bytes: (((1u64 << 45) / (8 + 4 * HEAPS.fetch_add(1, Relaxed) as u64))
+                .clamp(1 << 20, 1u64 << 37)
+                .min(usize::MAX as u64) as usize)
                 >> 20
                 << 20,
         }

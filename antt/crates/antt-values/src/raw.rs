@@ -190,6 +190,80 @@ mod libc {
     }
 }
 
+/// WebAssembly has not these five: what they do is done here with an aligned allocation, which is zeroed when it is made and
+/// freed whole.
+#[cfg(all(target_arch = "wasm32", not(miri)))]
+mod libc {
+    pub use ::libc::{c_int, c_void};
+
+    pub const MAP_FAILED: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
+    pub const MAP_PRIVATE: c_int = 0;
+    pub const MAP_ANON: c_int = 0;
+    pub const MAP_NORESERVE: c_int = 0;
+    pub const PROT_READ: c_int = 0;
+    pub const PROT_WRITE: c_int = 0;
+    pub const MADV_FREE: c_int = 0;
+    pub const RLIMIT_AS: c_int = 0;
+    pub const RLIMIT_DATA: c_int = 0;
+    pub const _SC_PAGESIZE: c_int = 0;
+
+    #[expect(non_camel_case_types)]
+    pub struct rlimit {
+        pub rlim_cur: u64,
+        #[expect(dead_code)]
+        pub rlim_max: u64,
+    }
+
+    /// Zeroed memory of `len` bytes aligned to 64 KiB, at no particular address, unless it is too much.
+    pub unsafe fn mmap(
+        at: *mut c_void,
+        len: usize,
+        _: c_int,
+        _: c_int,
+        _: c_int,
+        _: i64,
+    ) -> *mut c_void {
+        if !at.is_null() || len == 0 || len > (64 << 20) {
+            return MAP_FAILED;
+        }
+        let Ok(layout) = std::alloc::Layout::from_size_align(len, 65536) else {
+            return MAP_FAILED;
+        };
+        // SAFETY: the layout has a non-zero size and the alignment is a power of two.
+        let p = unsafe { std::alloc::alloc_zeroed(layout) };
+        if p.is_null() { MAP_FAILED } else { p.cast() }
+    }
+
+    /// Frees memory that `mmap` made.
+    pub unsafe fn munmap(at: *mut c_void, len: usize) -> c_int {
+        if at.is_null() || len == 0 {
+            return -1;
+        }
+        let Ok(layout) = std::alloc::Layout::from_size_align(len, 65536) else {
+            return -1;
+        };
+        // SAFETY: the caller's pointer and length come from `mmap`, which used this layout.
+        unsafe { std::alloc::dealloc(at.cast(), layout) };
+        0
+    }
+
+    pub unsafe fn madvise(_: *mut c_void, _: usize, _: c_int) -> c_int {
+        0
+    }
+
+    pub unsafe fn getrlimit(_: c_int, limit: *mut rlimit) -> c_int {
+        // SAFETY: the caller's pointer is valid and writable.
+        unsafe {
+            (*limit).rlim_cur = 128 << 20;
+        }
+        0
+    }
+
+    pub unsafe fn sysconf(_: c_int) -> i64 {
+        65536
+    }
+}
+
 /// The bytes that the process may map: of address space, or of data if that is less.
 pub fn address_space() -> usize {
     let most = [libc::RLIMIT_AS, libc::RLIMIT_DATA].map(|of| {

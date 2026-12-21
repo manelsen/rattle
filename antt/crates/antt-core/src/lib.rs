@@ -551,37 +551,49 @@ pub fn run(more: More) -> ! {
         }
     }));
     let asked = asked(more).unwrap_or_else(|e| end(e));
-    let most = (asked.memory.or_else(antt_meter::default_limit)).unwrap_or(u64::MAX);
-    let busy = asked.busy.clone();
-    let over = |_| {
-        let (items, met) = busy.now();
-        (met.iter()).for_each(|it| _ = say(format!("not checked: {}", one_line(it))));
-        let items = items.iter().map(|(s, it)| format!("`{it}` (for {s} s)"));
-        let items = match Vec::from_iter(items).join(", ") {
-            none if none.is_empty() => none,
-            some => format!(". It was checking {some}"),
-        };
-        end((
-            3,
-            format!(
-                "stopped: the process holds over {} MiB; raise the limit with --process-memory SIZE{items}",
-                most >> 20
-            ),
-        ))
-    };
-    let bytes = (asked.stack).map_or(antt_terms::STACK_BYTES, |it| it as usize);
-    let thread = std::thread::Builder::new().stack_size(bytes);
-    let ended = antt_meter::run(thread, most, over, move |_| {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let bytes = asked.stack.map_or(4 << 20, |it| it as usize);
         let stack = StackBudget::at_thread_entry(bytes);
-        antt_terms::store::catch_resource_limit(|| check_and_tell(asked, more, stack))
-    });
-    match ended {
-        Ok(Ok(Ok(ended))) => end(ended.expect_err("a pass ends the process")),
-        Ok(Ok(Err(limit))) => end((3, in_words(&limit).to_string())),
-        Ok(Err(panic)) => std::panic::resume_unwind(panic),
-        Err(e) => end((
-            3,
-            format!("no thread with a stack of {} MiB: {e}", bytes >> 20),
-        )),
+        match antt_terms::store::catch_resource_limit(|| check_and_tell(asked, more, stack)) {
+            Ok(ended) => end(ended.expect_err("a pass ends the process")),
+            Err(limit) => end((3, in_words(&limit).to_string())),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let most = (asked.memory.or_else(antt_meter::default_limit)).unwrap_or(u64::MAX);
+        let busy = asked.busy.clone();
+        let over = |_| {
+            let (items, met) = busy.now();
+            (met.iter()).for_each(|it| _ = say(format!("not checked: {}", one_line(it))));
+            let items = items.iter().map(|(s, it)| format!("`{it}` (for {s} s)"));
+            let items = match Vec::from_iter(items).join(", ") {
+                none if none.is_empty() => none,
+                some => format!(". It was checking {some}"),
+            };
+            end((
+                3,
+                format!(
+                    "stopped: the process holds over {} MiB; raise the limit with --process-memory SIZE{items}",
+                    most >> 20
+                ),
+            ))
+        };
+        let bytes = (asked.stack).map_or(antt_terms::STACK_BYTES, |it| it as usize);
+        let thread = std::thread::Builder::new().stack_size(bytes);
+        let ended = antt_meter::run(thread, most, over, move |_| {
+            let stack = StackBudget::at_thread_entry(bytes);
+            antt_terms::store::catch_resource_limit(|| check_and_tell(asked, more, stack))
+        });
+        match ended {
+            Ok(Ok(Ok(ended))) => end(ended.expect_err("a pass ends the process")),
+            Ok(Ok(Err(limit))) => end((3, in_words(&limit).to_string())),
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(e) => end((
+                3,
+                format!("no thread with a stack of {} MiB: {e}", bytes >> 20),
+            )),
+        }
     }
 }

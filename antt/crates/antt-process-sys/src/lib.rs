@@ -11,9 +11,15 @@
 
 /// End this process NOW with `code`: no destructors, no atexit handlers, no flushing beyond what
 /// the caller did. For a thread that must end the whole process (the watcher of what the process holds).
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn exit_now(code: u8) -> ! {
     // SAFETY: _exit never returns and touches no Rust state.
     unsafe { libc::_exit(i32::from(code)) }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub fn exit_now(_code: u8) -> ! {
+    std::process::abort()
 }
 
 /// Install `handler` for `sig` (SIG_IGN, SIG_DFL or a function), asserting in debug builds that the

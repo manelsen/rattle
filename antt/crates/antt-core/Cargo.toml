@@ -14,6 +14,8 @@ antt-native = { path = "../antt-native" }
 antt-proved = { path = "../../kernels/proved" }
 antt-terms = { path = "../antt-terms" }
 antt-text = { path = "../antt-text" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mimalloc.workspace = true
 
 [dev-dependencies]

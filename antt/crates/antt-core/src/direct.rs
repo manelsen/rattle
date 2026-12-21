@@ -142,6 +142,7 @@ impl Busy {
     }
 
     /// The items with their seconds, the longest first; and what was said.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn now(&self) -> (Vec<(u64, String)>, BTreeSet<String>) {
         let (hands, met) = locked(&self.0).clone();
         let hands = hands.iter().map(|it| locked(it).clone());

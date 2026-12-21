@@ -223,6 +223,11 @@ fn said(file: &File, text: &mut [u8]) -> Option<usize> {
     // (the files are Linux's, so none opens on Windows; this only keeps the crate building there)
     #[cfg(windows)]
     return std::os::windows::fs::FileExt::seek_read(file, text, 0).ok();
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, text);
+        None
+    }
 }
 
 fn number(file: &File) -> Option<u64> {

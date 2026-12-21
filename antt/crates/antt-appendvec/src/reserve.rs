@@ -208,6 +208,60 @@ mod sys {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+mod sys {
+    use std::alloc::{Layout, alloc_zeroed, dealloc};
+
+    const PAGE: usize = 65536;
+
+    pub(super) fn address_space_limit() -> Option<usize> {
+        Some(128 << 20)
+    }
+
+    pub(super) fn is_address_space_errno(_errno: i32) -> bool {
+        false
+    }
+
+    pub(super) fn page_size() -> usize {
+        PAGE
+    }
+
+    /// Allocate `len` zeroed bytes aligned to the WebAssembly page size; `Err(12)` if the
+    /// allocator refuses. WebAssembly linear memory is always readable and writable, so
+    /// `accessible` is ignored.
+    pub(super) fn reserve(len: usize, _accessible: bool) -> Result<*mut u8, i32> {
+        let layout = Layout::from_size_align(len, PAGE).map_err(|_| 12)?;
+        // SAFETY: `layout` has a non-zero size (the caller rounds up to at least one page) and a
+        // valid power-of-two alignment, and the allocator matches it with `dealloc` in `release`.
+        let p = unsafe { alloc_zeroed(layout) };
+        if p.is_null() {
+            return Err(12);
+        }
+        Ok(p)
+    }
+
+    /// Make `[p, p + len)` readable-writable.
+    ///
+    /// # Safety
+    /// The range lies inside one allocation `reserve` made.
+    pub(super) unsafe fn commit(_p: *mut u8, _len: usize) -> Result<(), i32> {
+        Ok(())
+    }
+
+    /// Free a whole allocation `reserve` made.
+    ///
+    /// # Safety
+    /// `p`/`len` are exactly what `reserve` returned and was given, and nothing uses it after.
+    pub(super) unsafe fn release(p: *mut u8, len: usize) {
+        let Ok(layout) = Layout::from_size_align(len, PAGE) else {
+            return;
+        };
+        // SAFETY: per the caller's contract, `p` was allocated by `reserve` with this exact
+        // `len` and the `PAGE` alignment, and is freed only once.
+        unsafe { dealloc(p, layout) };
+    }
+}
+
 /// kernel32's virtual-memory calls, declared here by hand so the crate takes no dependency
 /// beyond libc (antt/Cargo.toml: the dependency table is the allowlist).
 #[cfg(windows)]
@@ -468,6 +522,7 @@ fn page_size() -> usize {
     sys::page_size()
 }
 
+#[cfg(any(unix, windows))]
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }

@@ -417,3 +417,9 @@ files:
   - {"path": "rattle/library/core/proofs/Invariants/Panicking.antt", "change": "edited", "why": "The proofs that #917's bounds messages need"}
   - {"path": "rattle/library/core/proofs/Invariants.antt", "change": "edited", "why": "The proofs that #917's bounds messages need"}
   - {"path": "rattle/library/core/proofs/Numbers/Operators/Indices.antt", "change": "edited", "why": "The proofs that #917's bounds messages need"}
+  - {"path": "antt/crates/antt-core/Cargo.toml", "change": "edited", "why": "Gate `mimalloc` dependency behind `not(target_arch = \"wasm32\")` (#174)"}
+  - {"path": "antt/crates/antt-core/src/direct.rs", "change": "edited", "why": "Gate `Busy::now` behind `not(target_arch = \"wasm32\")` to avoid dead-code warning on single-threaded wasm32 (#174)"}
+  - {"path": "antt/crates/antt-core/src/main.rs", "change": "edited", "why": "Gate `mimalloc` global allocator behind `not(target_arch = \"wasm32\")` (#174)"}
+  - {"path": "antt/crates/antt/Cargo.toml", "change": "edited", "why": "Gate `mimalloc` dependency behind `not(target_arch = \"wasm32\")` (#174)"}
+  - {"path": "antt/crates/antt/src/main.rs", "change": "edited", "why": "Gate `mimalloc` global allocator behind `not(target_arch = \"wasm32\")` (#174)"}
+  - {"path": "antt/kernels/proved/src/share.rs", "change": "edited", "why": "Use `u64` shifts in `Share::take` so 32-bit targets like wasm32 do not overflow (#174)"}
