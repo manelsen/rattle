@@ -423,3 +423,4 @@ files:
   - {"path": "antt/crates/antt/Cargo.toml", "change": "edited", "why": "Gate `mimalloc` dependency behind `not(target_arch = \"wasm32\")` (#174)"}
   - {"path": "antt/crates/antt/src/main.rs", "change": "edited", "why": "Gate `mimalloc` global allocator behind `not(target_arch = \"wasm32\")` (#174)"}
   - {"path": "antt/kernels/proved/src/share.rs", "change": "edited", "why": "Use `u64` shifts in `Share::take` so 32-bit targets like wasm32 do not overflow (#174)"}
+  - {"path": "rattle/examples/chunks/README.md", "change": "edited", "why": "Document the chunk specs, proofs, test limits and unproved termination of `between`"}
