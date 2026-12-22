@@ -82,15 +82,50 @@ impl<'a, 't> Scoper<'a, 't> {
         (self.frames).cover(self.frames.top(), self.by_name(names));
         let mut out = Vec::new();
         while !waiting.is_empty() {
-            // (a line whose path begins with a name of a later one comes after that)
-            let free = |it: &(&cst::UseDecl, _)| {
-                let path = self.text(it.0.tree.span_tokens().0);
-                (self.covered_below(antt_text::show::first_name(path))).is_none_or(|by| {
-                    let (first, last) = it.0.span_tokens();
-                    (first..=last).contains(&by.0)
+            // (a line whose path or term arguments name what another waiting line brings comes after it)
+            let brings: Vec<Vec<&str>> = waiting
+                .iter()
+                .map(|it| {
+                    it.0.leaves(false, false)
+                        .into_iter()
+                        .map(|leaf| self.last_name(leaf.local()))
+                        .collect()
                 })
+                .collect();
+            let free = |(i, it): (usize, &(&cst::UseDecl, _))| {
+                let u = it.0;
+                let other_brings = |name: &str| {
+                    brings
+                        .iter()
+                        .enumerate()
+                        .any(|(j, names)| j != i && names.contains(&name))
+                };
+                let leaves_i = u.leaves(false, false);
+                let empty_i = u.empty_groups();
+                let rooted = leaves_i
+                    .first()
+                    .or(empty_i.first())
+                    .is_some_and(|leaf| leaf.rooted(self.src, self.toks));
+                let first = antt_text::show::first_name(self.text(u.tree.span_tokens().0));
+                if !rooted && other_brings(first) {
+                    return false;
+                }
+                if let Some(applied) = &u.applied
+                    && applied.levels.is_none()
+                {
+                    let (a, b) = self.cst.expr_toks(applied.whole);
+                    for t in (a.0..=b.0).map(TokIx) {
+                        if matches!(self.toks.kind(t), TokKind::Name | TokKind::QName)
+                            && other_brings(antt_text::show::first_name(self.text(t)))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                true
             };
-            let (line, marks) = waiting.remove(waiting.iter().position(free).unwrap_or(0));
+            let (line, marks) =
+                waiting.remove(waiting.iter().enumerate().position(free).unwrap_or(0));
             out.extend(self.late_line(line, marks, admit)?);
         }
         self.share_constructors_with_the_header();
@@ -425,12 +460,20 @@ impl<'a, 't> Scoper<'a, 't> {
             if (leaves.iter()).any(|it| !plain && (it.syntax || it.glob(self.src, self.toks))) {
                 return self.finds(at, Finding::LevelsReachNoModule);
             }
+            let per_leaf = u.applied.is_none();
             // (all paths are read before a leaf hides their first name)
-            Ok(match plain {
-                true => {
-                    Vec::from_iter(leaves.iter().map(|it| self.path_of_a_late_leaf(it, rooted)))
-                }
-                false => vec![Ok((self.module_at_the_end_of(path, rooted, at)?, None, at))],
+            Ok(match per_leaf {
+                true => Vec::from_iter(
+                    leaves
+                        .iter()
+                        .map(|it| self.path_of_a_late_leaf(it, [in_the_body, rooted])),
+                ),
+                false => vec![Ok((
+                    self.module_at_the_end_of(path, rooted, at)?,
+                    None,
+                    at,
+                    self.came_by_a_private_row.get(),
+                ))],
             })
         })();
         (below.into_iter()).for_each(|(at, it)| self.frames.cover(at, it));
@@ -443,10 +486,28 @@ impl<'a, 't> Scoper<'a, 't> {
                 self.refuse_hidden_as((first, path, at), false, taken)?;
             }
         }
-        if plain {
+        let per_leaf = u.applied.is_none();
+        if per_leaf {
             for (leaf, from) in leaves.iter().zip(read) {
-                match from.and_then(|it| self.plain_late_leaf((u, leaf), it, rooted, admit)) {
-                    Err(e) if !leaf.public => {
+                let read = from.and_then(|(table, item, leaf_at, private_row)| {
+                    if !in_the_body && leaf.groups.is_empty() && private_row {
+                        if leaf.public {
+                            let module = self.module_had(&table);
+                            return self
+                                .finds(leaf_at, Finding::PrivateModuleIsNotPassedOn { module });
+                        }
+                        let name = Unmarked::of(self.last_name(leaf.local())).kept();
+                        self.from_private_rows.push(name);
+                    }
+                    self.unapplied_late_leaf(
+                        (u, leaf),
+                        (table, item, leaf_at),
+                        [in_the_body, plain, rooted],
+                        admit,
+                    )
+                });
+                match read {
+                    Err(e) if !leaf.public && (in_the_body || !leaf.groups.is_empty()) => {
                         self.refuse_leaves(admit, std::slice::from_ref(leaf), e);
                     }
                     read => read?,
@@ -454,8 +515,8 @@ impl<'a, 't> Scoper<'a, 't> {
             }
             return Ok(());
         }
-        let mut table = read.remove(0)?.0;
-        if some.groups.is_empty() && self.came_by_a_private_row.get() {
+        let (mut table, _, _, private_row) = read.remove(0)?;
+        if some.groups.is_empty() && private_row {
             if some.public {
                 let module = self.module_had(&table);
                 return self.finds(at, Finding::PrivateModuleIsNotPassedOn { module });
@@ -496,15 +557,17 @@ impl<'a, 't> Scoper<'a, 't> {
     fn path_of_a_late_leaf(
         &self,
         leaf: &cst::UseLeaf,
-        rooted: bool,
-    ) -> SResult<(Arc<ModuleExports>, Option<String>, Span)> {
+        [in_the_body, rooted]: [bool; 2],
+    ) -> SResult<(Arc<ModuleExports>, Option<String>, Span, bool)> {
         let whole = leaf.whole(self.src, self.toks);
         let path = match whole.rsplit_once('.') {
             Some((before, _)) if !leaf.groups.is_empty() => before,
             _ => &whole,
         };
         let at = leaf.place_of(self.src, self.toks, path.split('.').count());
+        self.came_by_a_private_row.set(false);
         let mut from = (self.module_at_the_end_of(path, rooted, at), path);
+        let private_row = self.came_by_a_private_row.get();
         let an_item = whole.len() > path.len();
         // (the last name may be a type's, whose members come first; or its module is still to be fetched)
         if let (true, Some((before, last))) = (an_item, path.rsplit_once('.'))
@@ -519,45 +582,72 @@ impl<'a, 't> Scoper<'a, 't> {
         {
             from = (Ok(above), before);
         }
-        // (or the first, if a line has brought it)
-        if let (Err(_), true, false) = (&from.0, an_item, rooted)
+        // (or the first, if a line has brought it — also when a module shares the name and the type's member comes first)
+        if an_item
+            && !rooted
             && let (Some(of), None) = (self.type_named(path), self.lookup_local(path))
             && let member = &whole[path.len() + 1..]
-            && (self.block_named(path).is_none() || self.has_member(of, member))
             && let Some(it) = self.frames.means(path)
         {
-            // (a member alone, from a table that shows it under its own name)
-            let con = self.globals.looks().con_of(of, member);
-            let shows = |(table, spelling): &(Arc<ModuleExports>, String)| {
-                let rows = self.asked.named(table, con.map_or(spelling, |_| member));
-                Some(
-                    rows.iter()
-                        .find(|it| it.global == con.unwrap_or(of))?
-                        .public,
-                )
+            let behind_type = match &from.0 {
+                Err(_) => self.block_named(path).is_none() || self.has_member(of, member),
+                Ok(table) => {
+                    !in_the_body && !path.contains('.') && self.has_member(of, member) && {
+                        let there = self.asked.named(table, member);
+                        there.is_empty()
+                            || there.iter().any(|r| {
+                                self.covers(of, r)
+                                    || table.passes(r) != self.frames.passes(path, of)
+                            })
+                    }
+                }
             };
-            let all = self.frames[it.at].lines.types.get(path);
-            let all = all.filter(|_| !it.own && self.has_member(of, member));
-            let from = (all.into_iter().flatten()).filter_map(|it| Some((shows(it)?, it)));
-            let Some((_, (table, spelling))) = from.max_by_key(|it| it.0) else {
-                let (name, member) = (crate::names::shown(path), crate::names::shown(member));
-                return self.err(at, format!("`{name}` is a type here, and no line has brought it from a module that shows a member `{member}` of it: write the member behind the type's name, or begin at its module"));
-            };
-            self.lookup_frames(path);
-            return Ok((Arc::clone(table), Some(format!("{spelling}.{member}")), at));
+            if behind_type {
+                // (a member alone, from a table that shows it under its own name)
+                let con = self.globals.looks().con_of(of, member);
+                let shows = |(table, spelling): &(Arc<ModuleExports>, String)| {
+                    let rows = self.asked.named(table, con.map_or(spelling, |_| member));
+                    Some(
+                        rows.iter()
+                            .find(|it| it.global == con.unwrap_or(of))?
+                            .public,
+                    )
+                };
+                let all = self.frames[it.at].lines.types.get(path);
+                let all = all.filter(|_| !it.own && self.has_member(of, member));
+                let found = (all.into_iter().flatten()).filter_map(|it| Some((shows(it)?, it)));
+                if let Some((_, (table, spelling))) = found.max_by_key(|it| it.0) {
+                    self.lookup_frames(path);
+                    return Ok((
+                        Arc::clone(table),
+                        Some(format!("{spelling}.{member}")),
+                        at,
+                        false,
+                    ));
+                }
+                if from.0.is_err() {
+                    let (name, member) = (crate::names::shown(path), crate::names::shown(member));
+                    return self.err(at, format!("`{name}` is a type here, and no line has brought it from a module that shows a member `{member}` of it: write the member behind the type's name, or begin at its module"));
+                }
+            }
         }
         let table = from.0?;
         if an_item && !rooted && !path.contains('.') {
             self.is_not_covered(path, &whole[path.len() + 1..], &table, self.span(leaf.path))?;
         }
-        Ok((table, whole.get(from.1.len() + 1..).map(String::from), at))
+        Ok((
+            table,
+            whole.get(from.1.len() + 1..).map(String::from),
+            at,
+            private_row,
+        ))
     }
 
-    fn plain_late_leaf(
+    fn unapplied_late_leaf(
         &mut self,
         (u, leaf): (&'a cst::UseDecl, &cst::UseLeaf),
         (table, item, at): (Arc<ModuleExports>, Option<String>, Span),
-        rooted: bool,
+        flags: [bool; 3],
         admit: &mut dyn Admit,
     ) -> SResult<()> {
         // (not one that begins at a type: its path does not name the module)
@@ -566,7 +656,7 @@ impl<'a, 't> Scoper<'a, 't> {
             (self.frames.lines_mut(self.lines_of).read).push((u, Arc::clone(&table)));
         }
         let (from, leaves) = ((table, at), [(leaf, item)]);
-        self.late_leaves_from(from, (&leaves, [true, true, rooted]), admit)
+        self.late_leaves_from(from, (&leaves, flags), admit)
     }
 
     /// `leaves`, each with the item that it takes from `table`, to which the path at `at` leads.
