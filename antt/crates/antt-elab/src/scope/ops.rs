@@ -77,19 +77,19 @@ impl<'a, 't> Scoper<'a, 't> {
         if let Some(item) = beside
             && let Some(row) = rows.iter().find(|row| self.covers(item, row))
         {
-            let msg = {
-                let shown_text = crate::names::shown(text);
-                let shown_op = crate::names::shown(&row.spelling);
-                let decl = self.globals.get(item);
-                let shown_type = crate::names::shown(&decl.name);
-                let owner = crate::names::shown(
-                    name.names[..name.names.len() - first.len()].trim_end_matches('.'),
-                );
-                format!(
-                    "`{shown_text}`: `{owner}.{shown_op}` is a member of `{shown_type}`, which covers the module's `{shown_op}` (write `{owner}.{shown_op}` prefix for the member, or bring the module in under another name)"
-                )
-            };
-            return self.err(span, msg);
+            return self.finds_cold(span, |s| {
+                let owner_names =
+                    name.names[..name.names.len() - first.len()].trim_end_matches('.');
+                crate::matter::scope::Finding::CoveredModuleOperator {
+                    written: Self::dotted_name(name),
+                    owner: Box::new(Self::dotted_name(Dotted {
+                        names: owner_names,
+                        ..name
+                    })),
+                    operator: Box::new(Self::name_spelling(&row.spelling)),
+                    of_type: Box::new(s.item_by_its_own_name(item)),
+                }
+            });
         }
         rows.dedup_by_key(|row| &row.spelling);
         let module = &text[..text.len() - first.len()];

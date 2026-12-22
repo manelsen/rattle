@@ -1,7 +1,9 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use antt_elab::elab::error::ElabError;
 use antt_elab::hash::Map;
+use antt_elab::matter::{Matter, scope::Finding};
 use antt_elab::session::{CheckOptions, Checked, MemoryModules, check_with};
 
 const BASE: &str = r#"pub data ℕ : Type 0 where
@@ -14,7 +16,7 @@ abbrev pub refl {a} : {A : Type a} → {x : A} → x ≡ x
 refl {x = x} = λ i. x
 "#;
 
-fn findings(text: &str, entry: &str, modules: &[(&str, &str)]) -> Vec<String> {
+fn findings(text: &str, entry: &str, modules: &[(&str, &str)]) -> Vec<ElabError> {
     let map: Map<String, String> = modules
         .iter()
         .map(|(name, src)| ((*name).to_string(), (*src).to_string()))
@@ -30,25 +32,32 @@ fn findings(text: &str, entry: &str, modules: &[(&str, &str)]) -> Vec<String> {
         );
         let mut errors = Vec::new();
         if let Some(error) = &c.stopped {
-            errors.push(error.message.finding());
+            errors.push(error.clone());
         }
         for decl in &c.decls {
             for error in &decl.errors {
-                errors.push(error.message.finding());
+                errors.push(error.clone());
             }
         }
         for module in &c.modules {
             if let Some(error) = &module.stopped {
-                errors.push(error.message.finding());
+                errors.push(error.clone());
             }
             for decl in &module.decls {
                 for error in &decl.errors {
-                    errors.push(error.message.finding());
+                    errors.push(error.clone());
                 }
             }
         }
         errors
     })
+}
+
+fn is_covered_module_operator(err: &ElabError) -> bool {
+    matches!(
+        err.message.matter(),
+        Some(Matter::Scope(f)) if matches!(**f, Finding::CoveredModuleOperator { .. })
+    )
 }
 
 #[test]
@@ -88,10 +97,7 @@ covered : ℕ
 covered = zero M.+ zero
 "#;
     let errors = findings(refused, "Test", &modules);
-    assert!(
-        errors.iter().any(|e| e.contains("covers the module's")),
-        "{errors:?}"
-    );
+    assert!(errors.iter().any(is_covered_module_operator), "{errors:?}");
 }
 
 #[test]
@@ -109,22 +115,31 @@ pub data M : Type 0 where
   ◌∷◌ : ℕ → M → M
 "#;
     let modules = [("lib", lib), ("lib.Base", BASE), ("lib.M", m), ("lib.T", t)];
-    let entry = r#"use lib.M
+    let term_entry = r#"use lib.M
 from lib.T use M
 from lib.Base use ℕ, zero
 
 term : M → M
 term m = zero M.∷ m
+"#;
+    let term_errors = findings(term_entry, "Test", &modules);
+    assert!(
+        term_errors.iter().any(is_covered_module_operator),
+        "expected CoveredModuleOperator for term: {term_errors:?}"
+    );
+
+    let pattern_entry = r#"use lib.M
+from lib.T use M
+from lib.Base use ℕ, zero
 
 pattern : M → M
 pattern (x M.∷ xs) = xs
 "#;
-    let errors = findings(entry, "Test", &modules);
-    let covering = errors
-        .iter()
-        .filter(|e| e.contains("covers the module's"))
-        .count();
-    assert!(covering >= 2, "{errors:?}");
+    let pattern_errors = findings(pattern_entry, "Test", &modules);
+    assert!(
+        pattern_errors.iter().any(is_covered_module_operator),
+        "expected CoveredModuleOperator for pattern: {pattern_errors:?}"
+    );
 }
 
 #[test]
@@ -199,9 +214,130 @@ covered : ℕ
 covered = zero Q.M.+ zero
 "#;
     let errors = findings(refused, "Test", &modules);
+    assert!(errors.iter().any(is_covered_module_operator), "{errors:?}");
+}
+
+#[test]
+fn covered_operator_behind_whole_and_rooted_multi_segment_paths() {
+    let lib = "pub mod Base\npub mod M\npub mod Q\npub mod T\n";
+    let m = r#"from lib.Base use ℕ
+infixl 6 ◌+◌
+abbrev pub ◌+◌ : ℕ → ℕ → ℕ
+◌+◌ x y = x
+infixl 7 ◌*◌
+abbrev pub ◌*◌ : ℕ → ℕ → ℕ
+◌*◌ x y = x
+"#;
+    let t = r#"from lib.Base use ℕ
+pub record M : Type 0 where
+  pub ◌+◌ : ℕ → ℕ → ℕ
+"#;
+    let q = r#"pub use lib.M
+pub from lib.T use M
+"#;
+    let modules = [
+        ("lib", lib),
+        ("lib.Base", BASE),
+        ("lib.M", m),
+        ("lib.T", t),
+        ("lib.Q", q),
+    ];
+
+    let accepted_whole = r#"from lib.Base use ℕ, zero
+
+uncovered_whole : ℕ
+uncovered_whole = zero lib.Q.M.* zero
+
+uncovered_rooted : ℕ
+uncovered_rooted = zero package.lib.Q.M.* zero
+"#;
+    let errors = findings(accepted_whole, "Test", &modules);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let refused_whole = r#"from lib.Base use ℕ, zero
+
+covered : ℕ
+covered = zero lib.Q.M.+ zero
+"#;
+    let errors = findings(refused_whole, "Test", &modules);
     assert!(
-        errors.iter().any(|e| e.contains("covers the module's")),
-        "{errors:?}"
+        errors.iter().any(is_covered_module_operator),
+        "expected CoveredModuleOperator for lib.Q.M.+: {errors:?}"
+    );
+
+    let refused_rooted = r#"from lib.Base use ℕ, zero
+
+covered : ℕ
+covered = zero package.lib.Q.M.+ zero
+"#;
+    let errors = findings(refused_rooted, "Test", &modules);
+    assert!(
+        errors.iter().any(is_covered_module_operator),
+        "expected CoveredModuleOperator for package.lib.Q.M.+: {errors:?}"
+    );
+}
+
+#[test]
+fn covered_operator_in_named_block_beside_type_via_own_path() {
+    let lib = "pub mod Base\npub mod T\n";
+    let t = r#"from lib.Base use ℕ
+pub record M : Type 0 where
+  pub ◌+◌ : ℕ → ℕ → ℕ
+"#;
+    let modules = [("lib", lib), ("lib.Base", BASE), ("lib.T", t)];
+
+    let accepted = r#"from lib.Base use ℕ, zero
+from lib.T use M
+
+mod M where
+  infixl 6 ◌+◌
+  abbrev pub ◌+◌ : ℕ → ℕ → ℕ
+  ◌+◌ x y = x
+  infixl 7 ◌*◌
+  abbrev pub ◌*◌ : ℕ → ℕ → ℕ
+  ◌*◌ x y = x
+
+uncovered_short : ℕ
+uncovered_short = zero M.* zero
+
+uncovered_own : ℕ
+uncovered_own = zero Test.M.* zero
+"#;
+    let errors = findings(accepted, "Test", &modules);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let refused_short = r#"from lib.Base use ℕ, zero
+from lib.T use M
+
+mod M where
+  infixl 6 ◌+◌
+  abbrev pub ◌+◌ : ℕ → ℕ → ℕ
+  ◌+◌ x y = x
+
+covered : ℕ
+covered = zero M.+ zero
+"#;
+    let errors = findings(refused_short, "Test", &modules);
+    assert!(
+        errors.iter().any(is_covered_module_operator),
+        "expected CoveredModuleOperator for M.+: {errors:?}"
+    );
+
+    let refused_own = r#"from lib.Base use ℕ, zero
+from lib.T use M
+
+mod M where
+  infixl 6 ◌+◌
+  abbrev pub ◌+◌ : ℕ → ℕ → ℕ
+  ◌+◌ x y = x
+
+covered : ℕ
+covered = zero Test.M.+ zero
+"#;
+    let errors = findings(refused_own, "Test", &modules);
+    assert!(
+        errors.iter().any(is_covered_module_operator),
+        "expected CoveredModuleOperator for Test.M.+: {errors:?}"
     );
 }
 
@@ -235,8 +371,5 @@ covered = zero M2.+ zero
 "#;
     let errors = findings(entry, "Test", &modules);
     assert!(!errors.is_empty(), "expected an error");
-    assert!(
-        errors.iter().all(|e| e.contains("covers the module's")),
-        "{errors:?}"
-    );
+    assert!(errors.iter().all(is_covered_module_operator), "{errors:?}");
 }
