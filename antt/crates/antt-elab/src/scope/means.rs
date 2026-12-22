@@ -442,6 +442,12 @@ impl<'a, 't> Scoper<'a, 't> {
             {
                 return Head::At(At::Type(item), false);
             }
+            if names.len() == 2
+                && (self.frames.means(first)).is_some_and(|it| !it.own && it.at > HEADER)
+                && let Some(item) = self.type_named(first)
+            {
+                self.beside_the_module.set(Some(item));
+            }
             // (a line of the header may bring the child itself under its name: then it is at hand with the header, and is not asked for)
             let brought = self.frames.qualifier(first);
             let is = (self.mounted_as(&child)).map_or(&child, |(_, library)| library);
@@ -569,7 +575,10 @@ impl<'a, 't> Scoper<'a, 't> {
                 }
                 Head::At(At::Type(item), false)
             }
-            Head::Shared(_, table) => {
+            Head::Shared(item, table) => {
+                if names.len() == 2 {
+                    self.beside_the_module.set(Some(item));
+                }
                 let (name, table) = (table.module.clone(), Some(table));
                 Head::At(At::Module { name, table }, false)
             }
@@ -606,11 +615,13 @@ impl<'a, 't> Scoper<'a, 't> {
         let below = format!("{module}.{name}");
         // (A term that a front end hands over has the modules that its lines name, by the paths that they write.)
         if let (None, true, Some(Ok(named))) = (&self.mentioned, whole, self.held(route)) {
+            self.beside_the_module.set(None);
             return Step::To(named.module.clone(), Some(Arc::clone(named)));
         }
         if table.is_none_or(|it| it.file == self.file)
             && let Some(it) = self.block_below(module, left)
         {
+            self.beside_the_module.set(None);
             return Step::To(it.module.clone(), Some(it));
         }
         let a_block = table.is_some_and(|it| it.block_in > 0);
@@ -626,6 +637,7 @@ impl<'a, 't> Scoper<'a, 't> {
                 if let Some(from) = table {
                     child = child.map(|it| self.behind_the_terms_of(from, it));
                 }
+                self.beside_the_module.set(None);
                 return Step::To(name, child);
             }
             // (It is asked for all the same: the loader then has the reason, or reads the lines.)
@@ -672,6 +684,14 @@ impl<'a, 't> Scoper<'a, 't> {
                 self.named.came_by_a_row.set(true);
                 let seen = self.as_seen_behind_a_row(&row.table);
                 let seen = seen.map(|seen| self.behind_the_row(t, row, seen));
+                self.beside_the_module.set(if left.len() == 2 {
+                    match items[..] {
+                        [item] if self.asked.is_namespace(t, item) => Some(item.global),
+                        _ => None,
+                    }
+                } else {
+                    None
+                });
                 Step::To(row.table.module.clone(), seen)
             }
             // (The table has nothing so spelled: the name was meant for a module below, and the loader is asked, for its reason. Not in a term that a front end hands over, behind a name
@@ -844,6 +864,7 @@ impl<'a, 't> Scoper<'a, 't> {
         let names: Vec<&str> = text.split('.').collect();
         self.asked.sets_out();
         self.covered_by_the_walk.take();
+        self.beside_the_module.set(None);
         self.stopped_at_one_of_two.take();
         self.came_by_a_private_row.take();
         self.named.by_the_own_path.take();
@@ -912,6 +933,7 @@ impl<'a, 't> Scoper<'a, 't> {
                     && let Some(more) = more.checked_sub(route.split('.').count())
                 {
                     (name, taken) = (first_name(&below).to_string(), 1 + more);
+                    self.beside_the_module.set(None);
                     self.asked.asks_for(&name);
                     table = self.held(&name).and_then(Result::ok).map(Arc::clone);
                     route = name.clone();

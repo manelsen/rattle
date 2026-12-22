@@ -490,8 +490,9 @@ impl<'a, 't> Scoper<'a, 't> {
                 return Ok(Named::Term(self.projections(text, span, "")?));
             }
             let begins = self.path_read(name, span)?;
+            let beside = self.beside_the_module.take();
             if let Begins::Modules(table, rest) = &begins
-                && self.begins_an_operator((name, self.text(t), span), (table, rest))?
+                && self.begins_an_operator((name, self.text(t), span), (table, rest), beside)?
             {
                 return Ok(Named::Part);
             }

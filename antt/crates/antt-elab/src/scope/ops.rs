@@ -54,6 +54,7 @@ impl<'a, 't> Scoper<'a, 't> {
         &mut self,
         (name, text, span): (Dotted<'_>, &str, Span),
         (table, first): (&ModuleExports, &str),
+        beside: Option<GlobalId>,
     ) -> SResult<bool> {
         if first.contains('.') || self.asked.has_a_row(table, first) {
             return Ok(false);
@@ -73,6 +74,23 @@ impl<'a, 't> Scoper<'a, 't> {
         };
         let near = from(first.to_string()).chain(from(format!("{}{first}", atoms::HOLE)));
         let mut rows = Vec::from_iter(near.filter(begins_so));
+        if let Some(item) = beside
+            && let Some(row) = rows.iter().find(|row| self.covers(item, row))
+        {
+            let msg = {
+                let shown_text = crate::names::shown(text);
+                let shown_op = crate::names::shown(&row.spelling);
+                let decl = self.globals.get(item);
+                let shown_type = crate::names::shown(&decl.name);
+                let owner = crate::names::shown(
+                    name.names[..name.names.len() - first.len()].trim_end_matches('.'),
+                );
+                format!(
+                    "`{shown_text}`: `{owner}.{shown_op}` is a member of `{shown_type}`, which covers the module's `{shown_op}` (write `{owner}.{shown_op}` prefix for the member, or bring the module in under another name)"
+                )
+            };
+            return self.err(span, msg);
+        }
         rows.dedup_by_key(|row| &row.spelling);
         let module = &text[..text.len() - first.len()];
         let before = &name.names[..name.names.len() - first.len()];

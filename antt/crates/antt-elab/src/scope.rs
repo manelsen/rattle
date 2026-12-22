@@ -903,6 +903,8 @@ pub struct Scoper<'a, 't> {
     covered_on_the_way: std::cell::RefCell<Vec<Covered>>,
     /// the same of the dotted name that the walk has just read, whose place its reader is still to say ([`Self::module_path_read`])
     covered_by_the_walk: std::cell::RefCell<Option<Covered>>,
+    /// the co-named type sharing the spelling of the module reached by the last `path_begins_by` walk (E269)
+    beside_the_module: std::cell::Cell<Option<GlobalId>>,
     /// the last walk down a dotted name ended at [`Self::sees_one_of_two`]
     stopped_at_one_of_two: std::cell::Cell<bool>,
     /// the modules that a leaf which brings an item passed by: the table that it took the item from has a row of the item's spelling that denotes a module. Of
@@ -1415,6 +1417,7 @@ impl<'a, 't> Scoper<'a, 't> {
             globs_read: Vec::new(),
             covered_on_the_way: Default::default(),
             covered_by_the_walk: Default::default(),
+            beside_the_module: Default::default(),
             stopped_at_one_of_two: Default::default(),
             passed_by: Vec::new(),
             children_passed_by: Vec::new(),
