@@ -1,7 +1,7 @@
 # What the model claims
 
 This model covers the single-threaded core wasm32 subset described in
-`rfcs/0000-wasm-target.md` and listed in [COVERAGE.md](COVERAGE.md). For a
+`rfcs/0076-wasm-target.md` and listed in [COVERAGE.md](COVERAGE.md). For a
 module in that subset, it claims to:
 
 - decode the binary format and reject malformed modules;
@@ -34,6 +34,15 @@ model.
 - **Bounded execution.** Call depth is bounded by `maxCallDepth` (default 1024),
   and execution is fuel-bounded by `run`. Exhausting either bound produces a
   trap or `outOfFuel`, not a specification result.
+- **Not resource-bounded for untrusted input.** The decoder expands local
+  declarations into lists, so a small binary can request up to 2^32-1 locals
+  in one declaration. Instantiation allocates tables at their declared minimum;
+  linear memory grows logically, but a write near the wasm32 address limit can
+  allocate nearly 4 GiB of backing storage. Fuel and call depth do not bound
+  these allocations or decoding work. This is an executable specification,
+  not a hardened Wasm engine. Run only trusted inputs or isolate the process
+  with host memory and time limits. Resource exhaustion is not evidence of a
+  malformed or invalid Wasm module.
 - **Narrow numeric scope.** Floating-point arithmetic, comparisons, and
   conversions are out of scope. Only bit-exact `f32`/`f64` constants, loads,
   stores, `abs`, `neg`, `copysign`, and reinterpretation are modeled.
@@ -43,7 +52,7 @@ model.
   constant expressions.
 - **Host imports are assumptions.** The core model checks import signatures and
   limits and treats imported functions as opaque host calls. Contracts for WASI
-  Preview 1 imports are Step 3 of `rfcs/0000-wasm-target.md`; until then, a host
+  Preview 1 imports are Step 3 of `rfcs/0076-wasm-target.md`; until then, a host
   implementation is outside the model's claim.
 
 The model and its statement follow the same posture as

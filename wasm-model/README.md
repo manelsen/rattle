@@ -1,7 +1,7 @@
 # wasm-model
 
 The WebAssembly target model for the Open Rattle roadmap: Step 1 of
-[RFC 0000](../rfcs/0000-wasm-target.md), tracking issue #20.
+[RFC 0076](../rfcs/0076-wasm-target.md), tracking issue #20.
 
 | Folder | Contents |
 |---|---|

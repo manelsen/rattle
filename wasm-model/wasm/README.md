@@ -1,6 +1,6 @@
 # A core wasm32 model
 
-Step 1 of [RFC 0000](../../rfcs/0000-wasm-target.md) (tracking issue #20): the
+Step 1 of [RFC 0076](../../rfcs/0076-wasm-target.md) (tracking issue #20): the
 single-threaded core wasm32 machine in Lean 4, with binary decoding,
 validation, instantiation, and deterministic small-step semantics.
 
@@ -40,12 +40,17 @@ library and checked with `by decide` when the package builds:
 `lean/WasmRun.lean` builds the `wasm-run` executable. It reads JSON scripts
 produced by `wasm-tools json-from-wast` and reports exact `passed`, `failed`,
 and `skipped` counts. Tests touching out-of-scope proposals are recorded as
-skipped with their reasons, never counted as passed.
+skipped with their reasons, never counted as passed. An in-scope conversion
+failure is reported separately and makes the script exit non-zero.
 
 `scripts/run_spec_tests.py` converts each root `.wast` file of a
 `WebAssembly/testsuite` checkout with `wasm-tools json-from-wast` and runs
 `wasm-run` on the resulting JSON. It needs `wasm-tools` on `PATH` (or
 available at `~/.local/bin/wasm-tools`).
+
+The model does not bound host memory for decoding or instantiation. See
+[the resource limits in CLAIM.md](docs/CLAIM.md#main-limits) before running
+untrusted inputs.
 
 ## Building and testing
 
@@ -56,6 +61,10 @@ Build the model, tests, and `wasm-run` executable:
 Run the official spec tests against a `WebAssembly/testsuite` checkout:
 
     python3 -B scripts/run_spec_tests.py /path/to/testsuite
+
+Run the Python runner's regression tests (no Lean installation required):
+
+    python3 -B -m unittest discover -s scripts -p test_run_spec_tests.py
 
 ## Documents
 

@@ -6,7 +6,7 @@
 Converts each root `.wast` file with `wasm-tools json-from-wast` into a
 temporary directory and runs `.lake/build/bin/wasm-run` on the resulting JSON.
 Out-of-scope proposal files or commands are counted as skipped, never passed.
-Exits non-zero if any in-scope test fails.
+Exits non-zero if any in-scope conversion or test fails.
 """
 import argparse
 import os
@@ -131,7 +131,6 @@ def main() -> int:
     files_skipped = 0
     files_conv_failed = 0
     failed_files = []
-    conv_failed_files = []
 
     with tempfile.TemporaryDirectory(prefix="wasm-spec-") as tmp:
         tmp_path = Path(tmp)
@@ -153,9 +152,7 @@ def main() -> int:
             if conv.returncode != 0:
                 files_conv_failed += 1
                 detail = conv.stderr.strip().splitlines()[-1] if conv.stderr.strip() else "unknown"
-                conv_failed_files.append((wast.name, detail))
-                if args.verbose:
-                    print(f"CONV_FAIL {wast.name}: {detail}")
+                print(f"CONV_FAIL {wast.name}: {detail}")
                 continue
 
             run = subprocess.run(
@@ -191,7 +188,7 @@ def main() -> int:
           f"files_conv_failed={files_conv_failed} passed={total_passed} "
           f"failed={total_failed} skipped={total_skipped} "
           f"invalid_at_decode={total_invalid_at_decode}")
-    return 1 if total_failed > 0 else 0
+    return 1 if total_failed > 0 or files_conv_failed > 0 else 0
 
 
 if __name__ == "__main__":

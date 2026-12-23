@@ -1,6 +1,6 @@
 # Copyright 2026 Open Rattle Contributors
 # SPDX-License-Identifier: Apache-2.0
-# Core wasm32 model, Step 1 of rfcs/0000-wasm-target.md (issue #20).
+# Core wasm32 model, Step 1 of rfcs/0076-wasm-target.md (issue #20).
 # Standalone: no dependencies beyond Lean core.
 name = "wasm"
 defaultTargets = ["Wasm", "WasmTest", "wasm-run"]
