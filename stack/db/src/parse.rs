@@ -11,7 +11,11 @@
 //! kept in lowercase. Values from the program go in as `?` parameters, never
 //! into the text.
 //!
-//! `group` and `having` are reserved words and cannot be names. The
+//! A SELECT may name its tables with aliases and `[INNER] JOIN ... ON` more
+//! of them; a column may then be written `t.col`.
+//!
+//! `group`, `having`, `inner`, `join` and `on` are reserved words and cannot
+//! be names. The
 //! aggregate names `sum`, `avg`, `min` and `max` are not reserved: they are
 //! read as functions only when `(` follows, and stay usable as column or
 //! table names otherwise, as `count` already is.
@@ -27,13 +31,15 @@ pub const MAX_DEPTH: usize = 64;
 #[derive(Clone, Debug, PartialEq)]
 enum Token {
     Word(String),
-    Int(i64),
+    /// The digits of an integer literal, without a sign; the parser reads
+    /// them with the sign in front so that `i64::MIN` can be written.
+    Int(String),
     Text(String),
     Param,
     Symbol(&'static str),
 }
 
-const SYMBOLS: [&str; 16] = ["<=", ">=", "!=", "<>", "||", "(", ")", ",", ";", "*", "=", "<", ">", "+", "-", "/"];
+const SYMBOLS: [&str; 17] = ["<=", ">=", "!=", "<>", "||", "(", ")", ",", ";", "*", "=", "<", ">", "+", "-", "/", "."];
 
 fn lex(sql: &str) -> Result<Vec<Token>, String> {
     let chars: Vec<char> = sql.chars().collect();
@@ -62,7 +68,7 @@ fn lex(sql: &str) -> Result<Vec<Token>, String> {
                 i += 1;
             }
             let text: String = chars[start..i].iter().collect();
-            out.push(Token::Int(text.parse().map_err(|_| format!("{text} is too large for an integer"))?));
+            out.push(Token::Int(text));
         } else if c == '\'' {
             let mut text = String::new();
             i += 1;
@@ -156,8 +162,15 @@ pub struct ColumnDef {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
     All,
-    Count,
     Expr(Expr, String),
+}
+
+/// `[INNER] JOIN table [[AS] alias] ON condition`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Join {
+    pub table: String,
+    pub alias: Option<String>,
+    pub on: Expr,
 }
 
 /// One statement.
@@ -166,7 +179,7 @@ pub enum Statement {
     CreateTable { name: String, columns: Vec<ColumnDef>, if_not_exists: bool },
     DropTable { name: String, if_exists: bool },
     Insert { table: String, columns: Option<Vec<String>>, rows: Vec<Vec<Expr>> },
-    Select { table: String, picks: Vec<Pick>, filter: Option<Expr>, group: Vec<Expr>, having: Option<Expr>, order: Vec<(Expr, bool)>, limit: Option<Expr>, offset: Option<Expr> },
+    Select { table: String, alias: Option<String>, joins: Vec<Join>, picks: Vec<Pick>, filter: Option<Expr>, group: Vec<Expr>, having: Option<Expr>, order: Vec<(Expr, bool)>, limit: Option<Expr>, offset: Option<Expr> },
     Update { table: String, set: Vec<(String, Expr)>, filter: Option<Expr> },
     Delete { table: String, filter: Option<Expr> },
     Begin,
@@ -226,6 +239,20 @@ impl Parser {
         match self.next() {
             Some(Token::Word(w)) if !KEYWORDS.contains(&w.as_str()) => Ok(w),
             _ => Err("expected a name".into()),
+        }
+    }
+
+    /// The alias after a table of FROM: `AS a`, or a bare word that does not
+    /// begin what follows. `LEFT` and its like are refused as bare aliases, so
+    /// that `a LEFT JOIN b` is never read as an inner join of `a` as `left`.
+    fn alias(&mut self) -> Result<Option<String>, String> {
+        if self.eat_word("as") {
+            return self.name().map(Some);
+        }
+        match self.peek() {
+            Some(Token::Word(w)) if NOT_INNER.contains(&w.as_str()) => Err(format!("{} JOIN is not supported", w.to_ascii_uppercase())),
+            Some(Token::Word(w)) if w != "where" && !KEYWORDS.contains(&w.as_str()) => self.name().map(Some),
+            _ => Ok(None),
         }
     }
 
@@ -384,6 +411,13 @@ impl Parser {
 
     fn unary(&mut self) -> Result<Expr, String> {
         if self.eat("-") {
+            // A sign directly before digits is part of the literal, so the
+            // smallest integer can be written even though its digits alone
+            // are one past `i64::MAX`.
+            if let Some(Token::Int(text)) = self.peek().cloned() {
+                self.at += 1;
+                return int_expr(&text, true);
+            }
             self.depth += 1;
             if self.depth > MAX_DEPTH {
                 return Err(format!("an expression nests deeper than {MAX_DEPTH}"));
@@ -393,7 +427,7 @@ impl Parser {
             return Ok(Expr::Neg(Box::new(inner?)));
         }
         match self.next() {
-            Some(Token::Int(n)) => Ok(Expr::Value(Value::Int(n))),
+            Some(Token::Int(text)) => int_expr(&text, false),
             Some(Token::Text(t)) => Ok(Expr::Value(Value::Text(t))),
             Some(Token::Param) => {
                 self.params += 1;
@@ -427,7 +461,15 @@ impl Parser {
                     Ok(Expr::Agg(agg, Box::new(inner)))
                 }
             }
-            Some(Token::Word(w)) if !KEYWORDS.contains(&w.as_str()) => Ok(Expr::Column(w)),
+            Some(Token::Word(w)) if !KEYWORDS.contains(&w.as_str()) => {
+                // `t.col`: a name never holds a `.`, so the two parts stay one.
+                if self.eat(".") {
+                    let column = self.name()?;
+                    Ok(Expr::Column(format!("{w}.{column}")))
+                } else {
+                    Ok(Expr::Column(w))
+                }
+            }
             Some(Token::Symbol("(")) => {
                 let inner = self.expr()?;
                 self.symbol(")")?;
@@ -509,27 +551,13 @@ impl Parser {
                     if p.eat("*") {
                         return Ok(Pick::All);
                     }
-                    if p.is_word("count") && p.tokens.get(p.at + 1) == Some(&Token::Symbol("(")) {
-                        // `count(*)` picked on its own is `Pick::Count`; next to
-                        // an operator it is an ordinary aggregate expression.
-                        let alone = match p.tokens.get(p.at + 4) {
-                            Some(Token::Symbol(",")) => true,
-                            Some(Token::Word(w)) => w == "from",
-                            _ => false,
-                        };
-                        if alone
-                            && p.tokens.get(p.at + 2) == Some(&Token::Symbol("*"))
-                            && p.tokens.get(p.at + 3) == Some(&Token::Symbol(")"))
-                        {
-                            p.at += 4;
-                            return Ok(Pick::Count);
-                        }
-                    }
                     let expr = p.agg_expr()?;
                     let label = if p.eat_word("as") {
                         p.name()?
                     } else if let Expr::Column(name) = &expr {
-                        name.clone()
+                        name.rsplit('.').next().unwrap_or(name).to_string()
+                    } else if expr == Expr::Count(None) {
+                        "count".into()
                     } else {
                         format!("column{index}")
                     };
@@ -537,6 +565,19 @@ impl Parser {
                 })?;
                 self.word("from")?;
                 let table = self.name()?;
+                let alias = self.alias()?;
+                let mut joins = Vec::new();
+                loop {
+                    if self.eat_word("inner") {
+                        self.word("join")?;
+                    } else if !self.eat_word("join") {
+                        break;
+                    }
+                    let table = self.name()?;
+                    let alias = self.alias()?;
+                    self.word("on")?;
+                    joins.push(Join { table, alias, on: self.expr()? });
+                }
                 let filter = if self.eat_word("where") { Some(self.expr()?) } else { None };
                 let mut group = Vec::new();
                 if self.eat_word("group") {
@@ -565,7 +606,7 @@ impl Parser {
                         offset = Some(self.expr()?);
                     }
                 }
-                Ok(Statement::Select { table, picks, filter, group, having, order, limit, offset })
+                Ok(Statement::Select { table, alias, joins, picks, filter, group, having, order, limit, offset })
             }
             "update" => {
                 let table = self.name()?;
@@ -590,6 +631,13 @@ impl Parser {
             other => Err(format!("unknown statement {}", other.to_ascii_uppercase())),
         }
     }
+}
+
+/// One integer literal, with `negative` set when a `-` preceded its digits.
+fn int_expr(text: &str, negative: bool) -> Result<Expr, String> {
+    let literal = if negative { format!("-{text}") } else { text.to_string() };
+    let n: i64 = literal.parse().map_err(|_| format!("{literal} is too large for an integer"))?;
+    Ok(Expr::Value(Value::Int(n)))
 }
 
 /// The depth of an expression tree: a leaf is 1 deep, and each constructor
@@ -618,9 +666,11 @@ fn expr_depth(expr: &Expr) -> usize {
 /// Words that can't be names. `group` and `having` are reserved; the
 /// aggregate names `sum`, `avg`, `min` and `max` are not — they are read as
 /// functions only when `(` follows.
-const KEYWORDS: [&str; 32] = [
+const NOT_INNER: [&str; 6] = ["cross", "full", "left", "natural", "outer", "right"];
+
+const KEYWORDS: [&str; 35] = [
     "and", "as", "asc", "begin", "by", "commit", "create", "delete", "desc", "drop", "exists", "from", "group", "having",
-    "if", "insert", "into", "is", "key", "limit", "not", "null", "offset", "or", "order", "primary", "rollback",
+    "if", "inner", "insert", "into", "is", "join", "key", "limit", "not", "null", "offset", "on", "or", "order", "primary", "rollback",
     "select", "set", "table", "update", "values",
 ];
 
