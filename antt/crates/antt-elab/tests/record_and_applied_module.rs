@@ -374,3 +374,53 @@ eq = refl
 ";
     a_name_of_the_arguments_own_orders_no_line(p, "(record { T = zero })", body);
 }
+
+#[test]
+fn a_variable_of_an_elims_clause_orders_no_line() {
+    let p = "from lib.Base use ℕ\nmod P (h : ℕ → ℕ) where\nabbrev pub T : ℕ → ℕ\nT = h\n";
+    let body = "eq : T zero ≡ zero\neq = refl\n";
+    for argument in [
+        "(λ n. elim n [ zero ↦ zero | suc T ↦ T ])",
+        "(λ n. elim n [ zero ↦ zero | suc (T → h) ↦ T ])",
+    ] {
+        a_name_of_the_arguments_own_orders_no_line(p, argument, body);
+    }
+}
+
+const TAKES_A_TYPE: &str = "mod P (A : Type 0) where\nabbrev pub T : Type 0\nT = A\n";
+
+#[test]
+fn a_variable_or_a_field_of_a_type_in_an_argument_orders_no_line() {
+    for argument in [
+        "((T : ℕ) → ℕ)",
+        "((T : ℕ) → T ≡ T)",
+        "((T : ℕ) × ℕ)",
+        "((T : ℕ) × T ≡ T)",
+        "(record { T : ℕ })",
+        "(record { T : ℕ ; b : T ≡ T })",
+    ] {
+        a_name_of_the_arguments_own_orders_no_line(TAKES_A_TYPE, argument, "x : Type 0\nx = T\n");
+    }
+}
+
+/// In `(U : U) → ℕ` the first `U` is the argument's own, and the second is what another line brings.
+#[test]
+fn a_name_that_a_binders_type_leaves_free_orders_the_lines() {
+    let lib = "pub mod Base\npub mod P\n";
+    let modules = [("lib", lib), ("lib.Base", BASE), ("lib.P", TAKES_A_TYPE)];
+    let lines = [
+        "use lib.P ℕ as K",
+        "from K use T as U",
+        "use lib.P ((U : U) → ℕ) as M",
+    ];
+    for order in permutations_3(lines) {
+        for at in 0..=order.len() {
+            let mut lines = order.to_vec();
+            lines.insert(at, "from M use T");
+            let lines = lines.join("\n");
+            let src = format!("from lib.Base use ℕ, zero\n{lines}\nx : T\nx = λ n. zero\n");
+            let errors = findings(&src, "Test", &modules);
+            assert!(errors.is_empty(), "{lines}: {errors:?}");
+        }
+    }
+}
