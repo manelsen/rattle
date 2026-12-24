@@ -10,3 +10,4 @@ files:
   - {"path": "antt/crates/antt-elab/src/scope/paths.rs", "change": "edited", "why": "Pass `beside` from `Begins::Modules` into `begins_an_operator` (E269)"}
   - {"path": "antt/crates/antt-elab/src/scope/unbound.rs", "change": "edited", "why": "Update `Begins::Modules` pattern for the `beside` field (E269)"}
   - {"path": "antt/docs/elaborator/codes/Scope-a-c.md", "change": "edited", "why": "Regenerate scope finding catalog for `covered-module-operator` (E269)"}
+  - {"path": "antt/docs/packaging.md", "change": "edited", "why": "The members of a type cover the names of a module of its spelling in operator form too (E269)"}
