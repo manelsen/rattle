@@ -47,6 +47,94 @@ impl FixityError {
             span,
             message: Message::of(finding),
             kind: ScopeErrorKind::Scope,
+            barred: None,
+        }
+    }
+
+    /// The operator `barred` reads the sequence, or is written as a section, and cannot be used. (Where the
+    /// scope says why, that is said instead: `Scoper::refuse_barred`.)
+    #[cold]
+    #[inline(never)]
+    pub(super) fn part_cannot_stand<O: Operators>(
+        ops: &O,
+        part: &str,
+        span: Span,
+        barred: OpId,
+    ) -> FixityError {
+        let operators = ops
+            .with_part(part)
+            .into_iter()
+            .map(|id| operator_named(ops.name(id)))
+            .collect();
+        FixityError {
+            barred: Some(barred),
+            ..FixityError::of(
+                span,
+                Finding::PartCannotStandHere {
+                    part: name_part(part),
+                    operators,
+                },
+            )
+        }
+    }
+
+    /// `first` and `other`, at `span`, share a first part but not a fixity: a debt unpaid.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn share_no_fixity_between<O: Operators>(
+        ops: &O,
+        first: OpId,
+        other: OpId,
+        span: Span,
+    ) -> FixityError {
+        let in_scope = |op: OpId| {
+            Box::new(home::OperatorInScope {
+                operator: operator_named(ops.name(op)),
+                fixity: ops.fixity(op).map(declared),
+            })
+        };
+        FixityError::of(
+            span,
+            Finding::FirstPartSharedButNotAFixity {
+                first: in_scope(first),
+                other: in_scope(other),
+            },
+        )
+    }
+
+    /// `first` and `other`, at `span`, share a first part but not a level: a debt unpaid.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn share_no_level_between<O: Operators>(
+        ops: &O,
+        span: Span,
+        first: OpId,
+        other: OpId,
+        first_level: u32,
+        other_level: u32,
+    ) -> FixityError {
+        FixityError::of(
+            span,
+            Finding::FirstPartSharedButNotALevel {
+                first: Box::new(operator_named(ops.name(first))),
+                first_level,
+                other: Box::new(operator_named(ops.name(other))),
+                other_level,
+            },
+        )
+    }
+
+    /// The refusal of a sequence nested deeper than the reader can follow, at `span`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn too_deep_at(span: Span, stack: StackBudget) -> FixityError {
+        let stack_mib = (stack.bytes() >> 20) as u64;
+        let finding = crate::matter::resource_limit::Finding::OperatorsNestTooDeep { stack_mib };
+        FixityError {
+            span,
+            message: Message::of(finding),
+            kind: ScopeErrorKind::ResourceLimit,
+            barred: None,
         }
     }
 
@@ -124,13 +212,7 @@ impl<O: Operators> Resolver<'_, O> {
             .peek()
             .map(|i| i.span(self.ast))
             .unwrap_or(self.seq_span);
-        let stack_mib = (self.stack.bytes() >> 20) as u64;
-        let finding = crate::matter::resource_limit::Finding::OperatorsNestTooDeep { stack_mib };
-        let e = FixityError {
-            span,
-            message: Message::of(finding),
-            kind: ScopeErrorKind::ResourceLimit,
-        };
+        let e = FixityError::too_deep_at(span, self.stack);
         Err(self.gave_out.get_or_insert_with(|| Rc::new(e)).clone())
     }
 
@@ -231,7 +313,9 @@ impl<O: Operators> Resolver<'_, O> {
             }
             for op in self.t.with_part(text) {
                 let pattern = self.t.pattern(op);
-                if [pattern.first(), pattern.last()].contains(&Some(&PatElem::Hole))
+                // (a barred one denotes nothing here)
+                if !self.t.barred(op)
+                    && [pattern.first(), pattern.last()].contains(&Some(&PatElem::Hole))
                     && self.fixity(op).is_none()
                 {
                     self.of_a_refused_open(op, span);

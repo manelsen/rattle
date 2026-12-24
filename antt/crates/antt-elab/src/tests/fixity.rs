@@ -18,6 +18,8 @@ struct Operator {
     name: String,
     head: Head,
     fixity: Option<Fixity>,
+    barred: bool,
+    pays: Vec<u32>,
 }
 
 /// The table given extensionally: operator `OpId(i)` is `ops[i]`, and candidates come in list
@@ -79,6 +81,14 @@ impl Operators for Table {
             .filter(|&id| self.pattern(id).contains(&PatElem::Part(part.to_string())))
             .collect()
     }
+
+    fn barred(&self, op: OpId) -> bool {
+        self.ops[op.0 as usize].barred
+    }
+
+    fn pays(&self, op: OpId, barred: OpId) -> bool {
+        self.ops[op.0 as usize].pays.contains(&barred.0)
+    }
 }
 
 fn ops() -> Vec<Operator> {
@@ -86,6 +96,8 @@ fn ops() -> Vec<Operator> {
         name: name.into(),
         head: Head::global(GlobalId(k)),
         fixity: fx.map(|(assoc, level)| Fixity { assoc, level }),
+        barred: false,
+        pays: Vec::new(),
     };
     vec![
         mk("◌+◌", Some((Assoc::Left, 6)), 0),
@@ -476,6 +488,8 @@ fn mk(name: &str, fx: Option<(Assoc, u32)>, k: u32) -> Operator {
         name: name.into(),
         head: Head::global(GlobalId(k)),
         fixity: fx.map(|(assoc, level)| Fixity { assoc, level }),
+        barred: false,
+        pays: Vec::new(),
     }
 }
 
@@ -1068,6 +1082,326 @@ fn one_shape_of_long_chain() {
             "\nresolved {shape}: {small:?} at {n}, {large:?} at {large_n}; the peak grew by {grew}"
         );
     }
+}
+
+/// A small seeded generator (xorshift), for the drawn tables and texts below.
+struct Seeded(u32);
+
+impl Seeded {
+    fn draw(&mut self, below: usize) -> usize {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x as usize % below
+    }
+}
+
+const DRAWN_SHAPES: [&str; 12] = [
+    "◌⊢◌",
+    "◌∶◌",
+    "◌⊢◌∶◌",
+    "◌⇒◌",
+    "◌!",
+    "◌!◌",
+    "⟨◌⟩",
+    "◌⟨◌⟩",
+    "⟨◌∣◌⟩",
+    "-◌",
+    "◌-◌",
+    "¬◌",
+];
+
+/// A drawn table of 1 to 4 of the shapes, levels 4 to 8, any associativity; `None` where
+/// candidates of one first part and role clash (another fixity for led ones, another level for
+/// two prefix ones).
+fn drawn_table(rng: &mut Seeded) -> Option<Vec<Operator>> {
+    let mut picked: Vec<usize> = Vec::new();
+    while picked.len() < 1 + rng.draw(4) {
+        let shape = rng.draw(DRAWN_SHAPES.len());
+        if !picked.contains(&shape) {
+            picked.push(shape);
+        }
+    }
+    let mut out = Vec::new();
+    for (k, &shape) in picked.iter().enumerate() {
+        let assoc = [Assoc::Left, Assoc::Right, Assoc::Non][rng.draw(3)];
+        out.push(mk(
+            DRAWN_SHAPES[shape],
+            Some((assoc, 4 + rng.draw(5) as u32)),
+            k as u32,
+        ));
+    }
+    let first_and_role = |op: &Operator| {
+        let pat = pattern(&op.name);
+        let led = matches!(pat.first(), Some(PatElem::Hole));
+        let first = match if led { pat.get(1) } else { pat.first() } {
+            Some(PatElem::Part(part)) => part.clone(),
+            _ => String::new(),
+        };
+        (led, first)
+    };
+    for (i, op) in out.iter().enumerate() {
+        let (led, first) = first_and_role(op);
+        let pat = pattern(&op.name);
+        let prefix = !led && matches!(pat.last(), Some(PatElem::Hole));
+        for other in out.iter().skip(i + 1) {
+            let (other_led, other_first) = first_and_role(other);
+            if first != other_first || led != other_led {
+                continue;
+            }
+            let other_pat = pattern(&other.name);
+            let other_prefix = !other_led && matches!(other_pat.last(), Some(PatElem::Hole));
+            let clash = (led && op.fixity != other.fixity)
+                || (prefix
+                    && other_prefix
+                    && op.fixity.map(|f| f.level) != other.fixity.map(|f| f.level));
+            if clash {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// A drawn text of 1 to 8 items: operands, and the table's parts.
+fn drawn_text(rng: &mut Seeded, ops: &[Operator]) -> String {
+    let mut pool: Vec<String> = vec!["a".into(), "b".into()];
+    for op in ops {
+        for elem in pattern(&op.name) {
+            if let PatElem::Part(part) = elem
+                && !pool.contains(&part)
+            {
+                pool.push(part);
+            }
+        }
+    }
+    (0..1 + rng.draw(8))
+        .map(|_| pool[rng.draw(pool.len())].clone())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shown_table(ops: &[Operator]) -> String {
+    ops.iter()
+        .map(|op| match op.fixity {
+            Some(f) => format!(
+                "{}:{}{}",
+                op.name,
+                match f.assoc {
+                    Assoc::Left => "l",
+                    Assoc::Right => "r",
+                    Assoc::Non => "n",
+                },
+                f.level
+            ),
+            None => op.name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Resolve `src` over `ops`: whether it read, whether it was refused as ambiguous, and the
+/// operators it used.
+fn read_once(ops: &[Operator], src: &str) -> (bool, bool, Vec<OpId>) {
+    let mut ast = Ast::default();
+    let its = items(&mut ast, ops, src);
+    let whole = Span::new(0, src.split_whitespace().count() * 10);
+    match resolve(
+        &mut ast,
+        &Table::new(ops.to_vec()),
+        its,
+        whole,
+        antt_terms::StackBudget::UNLIMITED,
+    ) {
+        Ok(r) => (true, false, r.uses.into_iter().map(|(op, _)| op).collect()),
+        Err(e) => {
+            let ambiguous = matches!(e.message.matter(), Some(crate::matter::Matter::Scope(found)) if matches!(&**found, crate::matter::scope::Finding::AmbiguousOperator { .. }));
+            (false, ambiguous, Vec::new())
+        }
+    }
+}
+
+/// The second reader over `src`: whether it reads to the end, and the barred operator a
+/// reading uses, if any does.
+fn second_reads(ops: &[Operator], src: &str) -> Option<Option<OpId>> {
+    let mut ast = Ast::default();
+    let its = items(&mut ast, ops, src);
+    barred::reads(
+        &ast,
+        &Table::new(ops.to_vec()),
+        &its,
+        Span::new(0, src.split_whitespace().count() * 10),
+        antt_terms::StackBudget::UNLIMITED,
+    )
+    .expect("an unlimited budget does not give out")
+}
+
+#[test]
+fn without_a_clash_both_readers_agree() {
+    let mut rng = Seeded(0x5eed_0001);
+    let (mut read, mut refused, mut skipped) = (0, 0, 0);
+    for _ in 0..20_000 {
+        let Some(ops) = drawn_table(&mut rng) else {
+            skipped += 1;
+            continue;
+        };
+        let src = drawn_text(&mut rng, &ops);
+        let (is_ok, ambiguous, _) = read_once(&ops, &src);
+        if ambiguous {
+            skipped += 1;
+            continue;
+        }
+        let can_read = second_reads(&ops, &src).is_some();
+        assert_eq!(can_read, is_ok, "{}: {src}", shown_table(&ops));
+        if is_ok {
+            read += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(
+        read > 0 && refused > 0,
+        "{read} read, {refused} refused, {skipped} skipped"
+    );
+}
+
+#[test]
+fn a_barred_operator_reads_what_it_read_before() {
+    let mut rng = Seeded(0x5eed_0002);
+    let (mut used, mut not_used, mut skipped) = (0, 0, 0);
+    for _ in 0..20_000 {
+        let Some(ops) = drawn_table(&mut rng) else {
+            skipped += 1;
+            continue;
+        };
+        let src = drawn_text(&mut rng, &ops);
+        let g = rng.draw(ops.len());
+        let (is_ok, ambiguous, uses) = read_once(&ops, &src);
+        if ambiguous {
+            skipped += 1;
+            continue;
+        }
+        let mut barred_ops = ops.clone();
+        barred_ops[g].barred = true;
+        let reports = second_reads(&barred_ops, &src) == Some(Some(OpId(g as u32)));
+        let live_uses = is_ok && uses.contains(&OpId(g as u32));
+        assert_eq!(
+            reports,
+            live_uses,
+            "{} with index {g} barred: {src}",
+            shown_table(&ops)
+        );
+        if live_uses {
+            used += 1;
+        } else {
+            not_used += 1;
+        }
+    }
+    assert!(
+        used > 0 && not_used > 0,
+        "{used} used, {not_used} not used, {skipped} skipped"
+    );
+}
+
+/// Resolve `src` over `ops`, showing the reading or giving the refusal.
+fn outcome(ops: Vec<Operator>, src: &str) -> Result<String, FixityError> {
+    let mut ast = Ast::default();
+    let its = items(&mut ast, &ops, src);
+    let words: Vec<&str> = src.split_whitespace().collect();
+    let whole = Span::new(0, words.len() * 10);
+    match resolve(
+        &mut ast,
+        &Table::new(ops.clone()),
+        its,
+        whole,
+        antt_terms::StackBudget::UNLIMITED,
+    ) {
+        Ok(r) => Ok(show(&ast, &words, &ops, r.tm)),
+        Err(e) => Err(e),
+    }
+}
+
+#[test]
+fn a_barred_operator_and_the_debts_of_its_neighbors() {
+    // ⋆ infixr 6, hidden ◌⊢◌∶◌ infixr 5, live ◌⊢◌ infixr 7 that pays, live ◌∶◌ infixr 4
+    let led = |pays: bool| {
+        let mut ops = vec![
+            mk("◌⋆◌", Some((Assoc::Right, 6)), 0),
+            mk("◌⊢◌∶◌", Some((Assoc::Right, 5)), 1),
+            mk("◌⊢◌", Some((Assoc::Right, 7)), 2),
+            mk("◌∶◌", Some((Assoc::Right, 4)), 3),
+        ];
+        ops[1].barred = true;
+        if pays {
+            ops[2].pays.push(1);
+        }
+        ops
+    };
+    let e = outcome(led(true), "a ⋆ b ⊢ c ∶ d").expect_err("the barred operator reads it whole");
+    assert_eq!(e.barred, Some(OpId(1)));
+    assert!(
+        e.message.finding().contains("cannot stand here"),
+        "{}",
+        e.message.finding()
+    );
+    assert_eq!(outcome(led(true), "a ⊢ b").expect("paid"), "[◌⊢◌ a b]");
+    let e = outcome(led(false), "a ⊢ b").expect_err("an unpaid debt");
+    assert_eq!(e.barred, None);
+    assert!(
+        e.message
+            .finding()
+            .contains("share their first name part but not a fixity"),
+        "{}",
+        e.message.finding()
+    );
+    // the same three for prefixes: hidden ⊢◌∶◌ infixr 5, live ⊢◌ infixr 7
+    let prefix = |pays: bool| {
+        let mut ops = vec![
+            mk("◌⋆◌", Some((Assoc::Right, 6)), 0),
+            mk("⊢◌∶◌", Some((Assoc::Right, 5)), 1),
+            mk("⊢◌", Some((Assoc::Right, 7)), 2),
+        ];
+        ops[1].barred = true;
+        if pays {
+            ops[2].pays.push(1);
+        }
+        ops
+    };
+    let e = outcome(prefix(true), "⊢ a ⋆ b ∶ c").expect_err("the barred operator reads it whole");
+    assert_eq!(e.barred, Some(OpId(1)));
+    assert!(
+        e.message.finding().contains("cannot stand here"),
+        "{}",
+        e.message.finding()
+    );
+    assert_eq!(outcome(prefix(true), "⊢ a").expect("paid"), "[⊢◌ a]");
+    let e = outcome(prefix(false), "⊢ a").expect_err("an unpaid debt");
+    assert_eq!(e.barred, None);
+    assert!(
+        e.message
+            .finding()
+            .contains("share their first name part but not a level"),
+        "{}",
+        e.message.finding()
+    );
+}
+
+#[test]
+fn a_barred_postfix_beside_a_closed_operator() {
+    // hidden postfix ◌⟨◌⟩ beside a live closed ⟨◌⟩
+    let mut ops = vec![mk("◌⟨◌⟩", Some((Assoc::Left, 6)), 0), mk("⟨◌⟩", None, 1)];
+    ops[0].barred = true;
+    let e = outcome(ops.clone(), "f ⟨ x ⟩").expect_err("the barred postfix reads it whole");
+    assert_eq!(e.barred, Some(OpId(0)));
+    assert_eq!(outcome(ops, "⟨ x ⟩").expect("read"), "[⟨◌⟩ x]");
+    // hidden closed ⟨◌⟩ beside a live ◌⟨◌⟩
+    let mut ops = vec![mk("⟨◌⟩", None, 0), mk("◌⟨◌⟩", Some((Assoc::Left, 6)), 1)];
+    ops[0].barred = true;
+    assert_eq!(outcome(ops.clone(), "f ⟨ x ⟩").expect("read"), "[◌⟨◌⟩ f x]");
+    let e = outcome(ops, "⟨ x ⟩").expect_err("the barred closed operator reads it whole");
+    assert_eq!(e.barred, Some(OpId(0)));
 }
 
 /// The process's high-water resident set size (`VmHWM`), where `/proc` reports it.

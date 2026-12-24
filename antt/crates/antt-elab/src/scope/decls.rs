@@ -842,7 +842,11 @@ impl<'a, 't> Scoper<'a, 't> {
                 true => Hidden::OwnWhere,
                 false => Hidden::SiblingsWhere,
             };
-            self.hidden.push(p.name.clone(), why);
+            let at = HiddenAt {
+                declared: Some(p.frame),
+                hidden: self.frames.top(),
+            };
+            (self.hidden).hide(p.name.clone(), why, at, &mut self.ops);
         }
         (self.frames).cover(self.frames.top(), self.opened_by(decls));
         let r = (|| -> SResult<()> {
@@ -950,7 +954,7 @@ impl<'a, 't> Scoper<'a, 't> {
             self.check_fixities_bound()
         })();
         self.pending.extend(hidden, &mut self.ops);
-        self.hidden.truncate(hidden_before);
+        self.hidden.show_again(hidden_before, &mut self.ops);
         if r.is_err() {
             self.frames.pop(&mut self.ops);
         }
@@ -1440,7 +1444,8 @@ impl<'a, 't> Scoper<'a, 't> {
     /// Whether something in scope, or being declared, is called `word`.
     fn is_named(&self, word: &str) -> bool {
         let hidden = || {
-            (self.frames.below(word)).is_some_and(|by| self.frames[by.2].block.is_some())
+            (self.frames.below(word))
+                .is_some_and(|by| self.frames[by.2].block.is_some() && !by.1.declares())
                 && (self.frames.lines()).all(|it| it.imports.denotes(word).is_none())
         };
         self.lookup_local(word).is_some()
@@ -1448,6 +1453,7 @@ impl<'a, 't> Scoper<'a, 't> {
             || self.hidden.why(word).is_some()
             || (self.frames.means(word)).is_some_and(|it| !it.own || !hidden())
             || self.level_index(word).is_some()
+            || self.is_offered_alone(word)
     }
 
     /// What the fields `below` the first `open f use *` write. It serves the later lines too, since what is in scope here stays so.
@@ -1583,7 +1589,13 @@ impl<'a, 't> Scoper<'a, 't> {
                     return Err(e);
                 }
             }
-            s.hidden.push(s.text(rd.name).to_string(), Hidden::Fields);
+            // (its own fixity stands in the block around the fields)
+            let at = HiddenAt {
+                declared: Some(s.frames.top() - 1),
+                hidden: s.frames.top(),
+            };
+            let record = s.text(rd.name).to_string();
+            (s.hidden).hide(record, Hidden::Fields, at, &mut s.ops);
             let r = (|| {
                 let base = s.locals.len();
                 let frame = s.frames.len() - 1;
@@ -1675,7 +1687,7 @@ impl<'a, 't> Scoper<'a, 't> {
             if r.is_err() {
                 s.uses.unread.set(true);
             }
-            s.hidden.truncate(s.hidden.len() - 1);
+            s.hidden.show_again(s.hidden.len() - 1, &mut s.ops);
             let fields_base = s.frames.last().expect("frame").locals_base;
             s.frames.pop(&mut s.ops);
             // (the fields were bound for one another's types only)

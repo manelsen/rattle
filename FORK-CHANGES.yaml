@@ -1082,3 +1082,17 @@ files:
   - {"path": "rattle/bootstrap.sh", "change": "edited", "why": "Name the package that `build_antt` builds (#233)"}
   - {"path": "rattle/bootstrap/for-musl.sh", "change": "edited", "why": "Write Cargo's home as `/cargo` in executables, so that where it lies does not change them (#233)"}
   - {"path": "rattle/bootstrap/steps.sh", "change": "edited", "why": "`build_antt` reaches the allocator through a link in `antt/target`, so that the checkout's folder does not change antt, and takes the package to build (#233)"}
+  - {"path": "antt/crates/antt-elab/src/fixity.rs", "change": "edited", "why": "Read a sequence of operators with the barred ones too, and refuse it where one of them would be used (E280)"}
+  - {"path": "antt/crates/antt-elab/src/fixity/found.rs", "change": "edited", "why": "Say which barred operator would read a text, and why it cannot stand there (E280)"}
+  - {"path": "antt/crates/antt-elab/src/lib.rs", "change": "edited", "why": "Declare the module `lookup` (E280)"}
+  - {"path": "antt/crates/antt-elab/src/scope.rs", "change": "edited", "why": "An operator that cannot be used at a place is found as barred, with its fixity (E280)"}
+  - {"path": "antt/crates/antt-elab/src/scope/decls.rs", "change": "edited", "why": "A name that a glob offers and the file declares further down is lent by no other line (E281)"}
+  - {"path": "antt/crates/antt-elab/src/scope/glob.rs", "change": "edited", "why": "Keep what a glob offers under a name that the file declares further down (E281)"}
+  - {"path": "antt/crates/antt-elab/src/scope/guests.rs", "change": "edited", "why": "Refuse a bracket of a plug-in whose opener is a part of an operator in scope (E279); keep an operator that the host refuses as barred (E280)"}
+  - {"path": "antt/crates/antt-elab/src/scope/layers.rs", "change": "edited", "why": "Keep the names that are hidden or only offered, with their fixities (E280, E281)"}
+  - {"path": "antt/crates/antt-elab/src/scope/ops.rs", "change": "edited", "why": "The refusal of a barred operator says why it cannot be used (E280)"}
+  - {"path": "antt/crates/antt-elab/src/scope/optable.rs", "change": "edited", "why": "The table of operators keeps the barred ones apart from the live ones (E280)"}
+  - {"path": "antt/crates/antt-elab/src/scope/plain_names.rs", "change": "edited", "why": "A part of a barred operator is no plain name, and a constructor that is only offered is no variable of a pattern (E280, E281)"}
+  - {"path": "antt/crates/antt-elab/src/tests/fixity.rs", "change": "edited", "why": "The test's table answers for barred operators; tests of the second reading (E280)"}
+  - {"path": "antt/docs/overview.md", "change": "edited", "why": "The own case of E280, of operators, is shut"}
+  - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "E172 (#1269), E279, E281 and the own case of E280 are shut"}
