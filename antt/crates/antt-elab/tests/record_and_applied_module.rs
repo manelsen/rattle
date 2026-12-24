@@ -53,7 +53,7 @@ fn findings(text: &str, entry: &str, modules: &[(&str, &str)]) -> Vec<ElabError>
     })
 }
 
-fn permutations_3<'a>(xs: [&'a str; 3]) -> Vec<[&'a str; 3]> {
+fn permutations_3(xs: [&str; 3]) -> Vec<[&str; 3]> {
     vec![
         [xs[0], xs[1], xs[2]],
         [xs[0], xs[2], xs[1]],
@@ -334,4 +334,43 @@ mod X where
         )),
         "expected refusal for covered member beside named block, got: {errors:?}"
     );
+}
+
+/// `use lib.P (…) as M` and a line that takes `T` out of `M`: the `T` in the argument is the argument's own.
+fn a_name_of_the_arguments_own_orders_no_line(p: &str, argument: &str, body: &str) {
+    let lib = "pub mod Base\npub mod R\npub mod P\n";
+    let r = "from lib.Base use ℕ\npub record Pt : Type 0 where\n  pub T : ℕ\n";
+    let modules = [("lib", lib), ("lib.Base", BASE), ("lib.R", r), ("lib.P", p)];
+    let applied = format!("use lib.P {argument} as M");
+    for [a, b] in [
+        ["from M use T", applied.as_str()],
+        [applied.as_str(), "from M use T"],
+    ] {
+        let src = format!("from lib.Base use ℕ, zero, suc, ◌≡◌, refl\n{a}\n{b}\n{body}");
+        let errors = findings(&src, "Test", &modules);
+        assert!(errors.is_empty(), "{a}; {b}: {errors:?}");
+    }
+}
+
+#[test]
+fn a_variable_bound_in_an_argument_orders_no_line() {
+    let p = "from lib.Base use ℕ\nmod P (h : ℕ → ℕ) where\nabbrev pub T : ℕ → ℕ\nT = h\n";
+    let body = "eq : T zero ≡ zero\neq = refl\n";
+    for argument in ["(λ T. T)", "(λ (T : ℕ). T)", "(λ x. let T = x in T)"] {
+        a_name_of_the_arguments_own_orders_no_line(p, argument, body);
+    }
+}
+
+#[test]
+fn a_label_in_an_argument_orders_no_line() {
+    let p = "from lib.Base use ℕ
+from lib.R use Pt
+mod P (r : Pt) where
+abbrev pub T : ℕ
+T = r.T
+";
+    let body = "eq : T ≡ zero
+eq = refl
+";
+    a_name_of_the_arguments_own_orders_no_line(p, "(record { T = zero })", body);
 }

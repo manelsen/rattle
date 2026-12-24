@@ -35,6 +35,16 @@ fn takes_the_rest(table: &ModuleExports) -> bool {
     table.block_in > 0 && !given.is_empty() && !given.is_same() && given.all_given()
 }
 
+/// What orders a header line that waits among the others that do.
+struct Needs<'a> {
+    /// the names that it brings
+    brings: Vec<&'a str>,
+    /// the first name of its path, if that is not behind `package`
+    path: Option<&'a str>,
+    /// the first names of what its arguments mention and do not bind
+    given: Vec<String>,
+}
+
 impl<'a, 't> Scoper<'a, 't> {
     /// The definition [`PARAMETERS`] of the block that is named at `at`, under the name that is made of `hint`.
     pub(super) fn make_the_parameters(
@@ -80,57 +90,63 @@ impl<'a, 't> Scoper<'a, 't> {
         let names = (waiting.iter().flat_map(|it| it.0.leaves(false, false)))
             .map(|it| (it.local(), Takes::Applied(false, false)));
         (self.frames).cover(self.frames.top(), self.by_name(names));
+        let mut needs = Vec::from_iter(waiting.iter().map(|it| self.needs_of_a_line(it.0)));
         let mut out = Vec::new();
         while !waiting.is_empty() {
-            // (a line whose path or term arguments name what another waiting line brings comes after it)
-            let brings: Vec<Vec<&str>> = waiting
-                .iter()
-                .map(|it| {
-                    it.0.leaves(false, false)
-                        .into_iter()
-                        .map(|leaf| self.last_name(leaf.local()))
-                        .collect()
-                })
-                .collect();
-            let free = |(i, it): (usize, &(&cst::UseDecl, _))| {
-                let u = it.0;
-                let other_brings = |name: &str| {
-                    brings
-                        .iter()
-                        .enumerate()
-                        .any(|(j, names)| j != i && names.contains(&name))
-                };
-                let leaves_i = u.leaves(false, false);
-                let empty_i = u.empty_groups();
-                let rooted = leaves_i
-                    .first()
-                    .or(empty_i.first())
-                    .is_some_and(|leaf| leaf.rooted(self.src, self.toks));
-                let first = antt_text::show::first_name(self.text(u.tree.span_tokens().0));
-                if !rooted && other_brings(first) {
-                    return false;
-                }
-                if let Some(applied) = &u.applied
-                    && applied.levels.is_none()
-                {
-                    let (a, b) = self.cst.expr_toks(applied.whole);
-                    for t in (a.0..=b.0).map(TokIx) {
-                        if matches!(self.toks.kind(t), TokKind::Name | TokKind::QName)
-                            && other_brings(antt_text::show::first_name(self.text(t)))
-                        {
-                            return false;
-                        }
-                    }
-                }
-                true
+            let from_another = |i: usize, name: &str| {
+                (needs.iter().enumerate()).any(|(j, it)| j != i && it.brings.contains(&name))
             };
-            let (line, marks) =
-                waiting.remove(waiting.iter().enumerate().position(free).unwrap_or(0));
+            let by_path = |i: &usize| !needs[*i].path.is_some_and(|name| from_another(*i, name));
+            let by_all = |i: &usize| {
+                by_path(i) && !needs[*i].given.iter().any(|name| from_another(*i, name))
+            };
+            // (a line whose path or arguments name what another waiting line brings comes after it; where the arguments make that a circle, the paths alone tell)
+            let all = 0..needs.len();
+            let next = (all.clone().find(by_all)).or_else(|| all.clone().find(by_path));
+            let next = next.unwrap_or(0);
+            needs.remove(next);
+            let (line, marks) = waiting.remove(next);
             out.extend(self.late_line(line, marks, admit)?);
         }
         self.share_constructors_with_the_header();
         self.read_the_empty_groups();
         Ok(out)
+    }
+
+    fn needs_of_a_line(&self, u: &'a cst::UseDecl) -> Needs<'a> {
+        let (leaves, empty) = (u.leaves(false, false), u.empty_groups());
+        let brings = leaves.iter().map(|it| self.last_name(it.local())).collect();
+        let rooted =
+            (leaves.first().or(empty.first())).is_some_and(|leaf| leaf.rooted(self.src, self.toks));
+        let path = self.text(u.tree.span_tokens().0);
+        let path = (!rooted).then(|| antt_text::show::first_name(path));
+        let mut given = Vec::new();
+        // (of an argument that is nested too deep nothing is said here: it is refused where it is read)
+        if let Some(applied) = u.applied.as_ref().filter(|it| it.levels.is_none())
+            && let Some(names) = term_names::names_in_expr(
+                (self.src, self.toks, self.cst),
+                applied.whole,
+                self.stack,
+            )
+        {
+            use term_names::MentionKind::{Level, Name, Path};
+            let free = names.mentioned.iter().filter(|m| {
+                m.binder.is_none()
+                    && match m.kind {
+                        Name | Path { rooted: false } => true,
+                        Path { rooted: true } | Level => false,
+                    }
+            });
+            given.extend(free.map(|m| m.head().to_string()));
+            // (a name in a case's left side may be a constructor's)
+            let in_cases = names.bound.into_iter().filter(|b| b.in_pattern);
+            given.extend(in_cases.map(|b| b.name));
+        }
+        Needs {
+            brings,
+            path,
+            given,
+        }
     }
 
     /// Keeps `u`'s empty groups for [`Self::read_the_empty_groups`], but for a path that is given arguments, which is read with them.
