@@ -1,7 +1,8 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
 //! E280's hidden case, in a face: a `where` block hides the enclosing operator (s3 §3.3, D10); its signs there must
 //! not be read by another operator of the same spelling.
-// Copyright 2026 Anthropic PBC
-// SPDX-License-Identifier: Apache-2.0
 
 //! E280's covered-further-down case, with the use of the operator standing inside a `mutual`
 //! block above the file's covering declaration. surface-syntax.md:358;
