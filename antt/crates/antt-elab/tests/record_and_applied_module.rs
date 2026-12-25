@@ -424,3 +424,38 @@ fn a_name_that_a_binders_type_leaves_free_orders_the_lines() {
         }
     }
 }
+
+/// A header line that gives arguments names `N`, and a glob of the header has brought a row `N` for another module. No order of the lines, and none of the list behind `N`,
+/// makes the list the glob's in silence: the name is refused. So too where `N` is spelled like a library.
+#[test]
+fn a_list_behind_a_name_of_an_applied_line_and_a_glob_is_refused() {
+    let lib = "pub mod Base\npub mod P\npub mod Other\n";
+    let p = "from lib.Base use ℕ, suc\nmod P (n : ℕ) where\nabbrev pub f : ℕ\nf = n\nabbrev pub g : ℕ\ng = suc n\n";
+    let other = "from lib.Base use ℕ, zero, suc\nabbrev pub f : ℕ\nf = suc zero\nabbrev pub g : ℕ\ng = zero\n";
+    for name in ["N", "store"] {
+        let sub = format!("pub use lib.Other as {name}\n");
+        let modules = [
+            ("lib", lib),
+            ("lib.Base", BASE),
+            ("lib.P", p),
+            ("lib.Other", other),
+            ("Test.Sub", sub.as_str()),
+            ("store", "pub mod Real\n"),
+            ("store.Real", ""),
+        ];
+        let applied = format!("use lib.P zero as {name}");
+        for list in ["f, g", "g, f"] {
+            let items = format!("from {name} use {list}");
+            for order in permutations_3(["from Sub use *", &applied, &items]) {
+                let lines = order.join("\n");
+                let src = format!(
+                    "pub mod Sub\nfrom lib.Base use ℕ, zero, suc, ◌≡◌, refl\n{lines}\neq_f : f ≡ zero\neq_f = refl\neq_g : g ≡ suc zero\neq_g = refl\n"
+                );
+                let errors = findings(&src, "Test", &modules);
+                let refused =
+                    |e: &ElabError| e.message.to_string().contains("already names module");
+                assert!(errors.iter().any(refused), "{lines}: {errors:?}");
+            }
+        }
+    }
+}
