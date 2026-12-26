@@ -879,7 +879,7 @@ impl Project {
     }
 
     /// Why module `m` cannot be read, where the reason is what stands on the way to its file or in its
-    /// place: a folder between the source root and the file is a symbolic link, or what stands at its
+    /// place: a folder between the source root and the file is a symbolic link or contains another project file, or what stands at its
     /// path is no file (a link that leads to none, a FIFO, a socket, a device, a folder). `None`
     /// otherwise: the file is there, or reading it will say what is wrong ("not found", "permission
     /// denied").
@@ -907,6 +907,23 @@ impl Project {
                 return Some(format!(
                     "its file would be reached through {}, a symbolic link: no folder of modules is a link (a module's file stands at its real place under the source root)",
                     folder.display()
+                ));
+            }
+            // A command on this file would find the nearer project and could read the
+            // same import through different mounts. Record even absence for editor changes.
+            let project = folder.join(PROJECT_FILE);
+            let seen = look(&project);
+            if let Err(e) = look_at(&project) {
+                return Some(format!("cannot inspect {}: {e}", project.display()));
+            }
+            // With src = "..", the declaring project itself can lie below src.
+            if seen.is_some()
+                && resolved(&project) != resolved(&self.file_of(&self.libraries[m.library]))
+            {
+                return Some(format!(
+                    "{} lies below another project file, {}: a module must belong to the same project when checked on its own",
+                    file.display(),
+                    project.display()
                 ));
             }
         }

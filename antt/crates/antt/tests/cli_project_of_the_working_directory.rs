@@ -232,3 +232,71 @@ fn the_source_root_of_such_a_library_can_be_given_as_the_folder() {
         );
     }
 }
+
+/// E288: the nearest project below a source root can give the same import a different meaning.
+#[test]
+fn a_folder_check_cannot_read_through_a_second_project_file() {
+    let tree = Tree::new("second-project");
+    tree.write(
+        "outer/antt-project.json",
+        r#"{"name":"outer","mounts":{"dep":"../one"}}"#,
+    );
+    tree.write("outer/src/Lib.antt", "pub mod child\n");
+    tree.write(
+        "outer/src/child/Lib.antt",
+        "from dep use U\n\nabbrev pub f : U → U\nf x = x\n",
+    );
+    for folder in ["one", "two"] {
+        tree.write(&format!("{folder}/antt-project.json"), r#"{"name":"dep"}"#);
+    }
+    tree.write("one/src/Lib.antt", "pub data U : Type 0 where\n  u : U\n");
+    tree.write("two/src/Lib.antt", "pub data V : Type 0 where\n  v : V\n");
+    let file = "src/child/Lib.antt";
+    let check = |path| tree.antt("outer", &["check", "--no-cache", path]);
+    for path in ["src", file] {
+        let (code, out, err) = check(path);
+        assert_eq!(code, Some(0), "{path}: {out}{err}");
+    }
+    tree.write(
+        "outer/src/child/antt-project.json",
+        r#"{"name":"inner","src":".","mounts":{"dep":"../../../two"}}"#,
+    );
+    let (code, out, err) = check(file);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("module `dep` has no `U`"),
+        "{out}{err}"
+    );
+    let (code, out, err) = check("src");
+    assert_ne!(
+        code,
+        Some(0),
+        "the outer project accepted the child: {out}{err}"
+    );
+    assert!(
+        format!("{out}{err}").contains("another project file"),
+        "{out}{err}"
+    );
+}
+
+#[test]
+fn the_projects_own_file_can_lie_below_its_source_root() {
+    let tree = Tree::new("own-below");
+    tree.write(
+        "gen/l/proofs/antt-project.json",
+        r#"{"name":"l","src":".."}"#,
+    );
+    tree.write(
+        "gen/l/proofs.antt",
+        "pub mod f\nfrom l.proofs.f use p\nfrom l use U\n\nabbrev pub q : U → U\nq x = p x\n",
+    );
+    for args in [
+        &["check", "--no-cache", "."][..],
+        &["check", "--no-cache", "../proofs.antt"],
+        &["type", "--no-cache", "../proofs.antt", "q"],
+        &["nf", "--no-cache", "../proofs.antt", "q"],
+    ] {
+        let (code, out, err) = tree.antt("gen/l/proofs", args);
+        assert_eq!(code, Some(0), "{args:?}: {out}{err}");
+    }
+}

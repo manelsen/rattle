@@ -189,13 +189,19 @@ impl Reading {
                 other.display()
             ));
         }
-        let home = project_file_above(&resolved(&it.src));
-        if let Some(home) = home.filter(|home| resolved(home) != resolved(&it.file)) {
-            return Err(format!(
-                "{file}: the project file nearest to the source root {} is {}, so a file there would be checked under that one; a library's sources lie where its own file is the nearest",
-                it.src.display(),
-                home.display()
-            ));
+        // A command on a file searches its written ancestors first. Resolving a
+        // source-root link can skip a project file on that route.
+        let real = resolved(&it.src);
+        let written = super::absolute(&it.src);
+        let own = resolved(&it.file);
+        for root in std::iter::once(&real).chain((written != real).then_some(&written)) {
+            if let Some(home) = project_file_above(root).filter(|home| resolved(home) != own) {
+                return Err(format!(
+                    "{file}: the project file nearest to the source root {} is {}, so a file there would be checked under that one; a library's sources lie where its own file is the nearest",
+                    it.src.display(),
+                    home.display()
+                ));
+            }
         }
         let library = self.project.libraries.len();
         (self.project.libraries).push(Library::of_files(name, &it.src, Vec::new()));
