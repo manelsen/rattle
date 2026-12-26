@@ -4,6 +4,7 @@
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -46,12 +47,18 @@ class Scope(unittest.TestCase):
     def test_a_leaf_change_stays_in_its_crate(self):
         self.assertEqual(S.scope(["stack/server/src/a.rs", "stack/tls/tests/t.rs"], GRAPH), {"server", "tls"})
 
+    def test_the_try_it_page_runs_its_browser_test_and_no_control(self):
+        files = ["stack/playground/page.js", "stack/playground/examples/hello/src/main.rt"]
+        self.assertEqual(S.plan(files, GRAPH, PER), ([], False, [1]))
+        self.assertEqual(S.browser_plan(files, GRAPH, {"playground/test.py": {"playground"}, "docs/test.py": {"docs"}}),
+                         ["playground/test.py"])
+
     def test_files_outside_stack_reach_nothing(self):
         self.assertEqual(S.scope(["antt/src/lib.rs", "README.md"], GRAPH), set())
 
     def test_shared_files_and_the_runner_run_everything(self):
         for f in ("stack/test.sh", "stack/controls.py", "stack/rattle.sh", "stack/assets/x.css",
-                  ".github/workflows/antt.yml", ".github/scripts/stack_scope.py"):
+                  ".github/workflows/antt.yml", ".github/scripts/stack_scope.py", ".github/scripts/stack_browser.py"):
             self.assertIsNone(S.scope(["stack/log/src/lib.rs", f], GRAPH), f)
 
     def test_every_real_control_is_in_scope_when_its_planted_file_changes(self):
@@ -158,12 +165,67 @@ class Plan(unittest.TestCase):
         self.assertEqual(S.plan(["antt/x.rs"], GRAPH, PER, per_part=EACH), ([], False, [1]))
 
 
+class Browser(unittest.TestCase):
+    TESTS = {"ws/test.py": {"ws"}, "docs/test.py": {"docs"}, "tls/test_b.py": {"tls", "server"}}
+
+    def picked(self, *files, **kw):
+        return S.browser_plan(files, GRAPH, self.TESTS, **kw)
+
+    def test_a_browser_test_runs_for_its_crate_and_all_that_it_builds_on(self):
+        self.assertEqual(self.picked("stack/docs/src/lib.rs"), ["docs/test.py"])
+        self.assertEqual(self.picked("stack/log/src/lib.rs"), ["ws/test.py", "tls/test_b.py"])
+        self.assertEqual(self.picked("stack/server/src/lib.rs"), ["tls/test_b.py"])
+        self.assertEqual(self.picked("antt/src/lib.rs", "stack/README.md"), [])
+
+    def test_a_shared_file_and_a_run_on_main_open_the_browser_for_every_test(self):
+        self.assertEqual(self.picked("stack/chrome.py"), list(self.TESTS))
+        self.assertEqual(self.picked(everything=True), list(self.TESTS))
+
+    def test_a_new_control_opens_no_browser(self):
+        shared = {"stack/controls.py": {"ws"}}
+        self.assertEqual(self.picked("stack/controls.py", shared=shared), [])
+        self.assertEqual(self.picked("stack/controls.py", "stack/docs/a.rs", shared=shared), ["docs/test.py"])
+
+    def test_the_browser_tests_are_found_by_what_they_say(self):
+        texts = {"ws/test.py": "from chrome import Chrome\n", "ws/build.py": 'for folder in ["log", "nothing"]: pass\n',
+                 "http/browser/test_a.py": 'subprocess.run([browser(), "--headless"])\n', "tls/test.py": "print('no page')\n",
+                 "docs/tool.py": "from chrome import Chrome\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in texts.items():
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
+            found = S.browser_tests(Path(tmp), GRAPH)
+        self.assertEqual(found, {"http/browser/test_a.py": {"http"}, "ws/test.py": {"ws", "log"}})
+
+    def test_no_script_that_speaks_of_chrome_is_overlooked(self):
+        graph = S.crates((ROOT / "stack/test.sh").read_text(encoding="utf-8"))
+        found = S.browser_tests(ROOT / "stack", graph)
+        for path in (ROOT / "stack").rglob("*.py"):
+            name = path.relative_to(ROOT / "stack").as_posix()
+            if name in ("chrome.py", "controls.py"):
+                continue
+            if re.search("chrome|chromium", path.read_text(encoding="utf-8"), re.I):
+                self.assertIn(name, found, "name it test*.py and open Chrome with stack/chrome.py")
+
+
 class Workflow(unittest.TestCase):
-    def test_main_prints_the_three_outputs(self):
+    def test_main_prints_the_four_outputs(self):
         out = subprocess.run([sys.executable, "-B", str(ROOT / ".github/scripts/stack_scope.py"), "--all"],
                              input="", capture_output=True, text=True, check=True).stdout
         total = len(S.load_controls(ROOT / "stack/controls.py"))
-        self.assertEqual(out, f"stack_crates=\nstack_controls=true\nstack_parts={S.parts(total)}\n".replace(" ", ""))
+        tests = S.browser_tests(ROOT / "stack", S.crates((ROOT / "stack/test.sh").read_text(encoding="utf-8")))
+        self.assertEqual(out, f"stack_crates=\nstack_controls=true\nstack_parts={S.parts(total)}\n".replace(" ", "")
+                         + f"stack_browser={' '.join(tests)}\n")
+
+    def test_a_stack_change_must_build_and_pass_with_rattle_before_it_merges(self):
+        text = (ROOT / ".github/workflows/antt.yml").read_text(encoding="utf-8")
+        job = text.split("\n  stack-rattle:\n")[1].split("\n  repo:\n")[0]
+        self.assertIn("needs.changes.outputs.stack == 'true'", job)
+        self.assertIn('stack/rattle.sh "$RUNNER_TEMP/rattle/package" $CRATES\n', job)
+        self.assertNotIn("continue-on-error", job)
+        # A new compiler, or a new way to fetch it, is tried on the stack by the pull request that brings it.
+        self.assertIn(r"rattle_compiler)\.py$|\.github/rattle-compiler\.json$)')", text)
+        self.assertRegex(text.split("\n  ci-ok:\n")[1], r"needs: \[.*\bstack-rattle\b.*\]")
 
     def test_antt_yml_feeds_the_stack_job_from_the_scope(self):
         text = (ROOT / ".github/workflows/antt.yml").read_text(encoding="utf-8")
@@ -172,9 +234,30 @@ class Workflow(unittest.TestCase):
         self.assertRegex(job, r"if: strategy\.job-index == 0\n\s+run: \|\n\s+rustc --version\n\s+stack/test\.sh")
         self.assertIn("if: needs.changes.outputs.stack_controls == 'true'", job)
         self.assertRegex(job, r'controls\.py --shard "[^"]+" \$CRATES')
-        changes = text[text.index("\n  changes:\n"):text.index("\n  macos:\n")]
-        self.assertIn('stack_scope.py --base "$BASE" $all', changes)
+        self.assertRegex(job, r"if: \$\{\{ !cancelled\(\) && strategy\.job-index == 0 && "
+                              r"needs\.changes\.outputs\.stack_browser != '' \}\}\n"
+                              r"\s+env:\n\s+TESTS: \$\{\{ needs\.changes\.outputs\.stack_browser \}\}\n")
+        self.assertRegex(job, r"rustup target add wasm32-unknown-unknown\n(\s+#.*\n)?\s+python3 -B \.github/scripts/stack_browser\.py \$TESTS")
+        changes = text[text.index("\n  changes:\n"):text.index("\n  antt:\n")]
+        self.assertIn("stack_browser: ${{ steps.diff.outputs.stack_browser }}", changes)
         self.assertEqual(len(re.findall(r"stack_scope\.py", changes)), 3, "outputs comment, everything(), the diff")
+
+    def changes_job(self):
+        text = (ROOT / ".github/workflows/antt.yml").read_text(encoding="utf-8")
+        return text, "\n".join(line for line in text[text.index("\n  changes:\n"):text.index("\n  antt:\n")].splitlines()
+                               if not line.lstrip().startswith("#"))
+
+    def test_the_timed_run_is_whole(self):
+        # What the scope step does with the input is run for real in test_ci_queue.py (WhatAPushToMainStarts).
+        text, changes = self.changes_job()
+        timer = (ROOT / ".github/workflows/main-whole.yml").read_text(encoding="utf-8")
+        self.assertRegex(timer, r'(?m)^  schedule:\n    - cron: "\d+ \d+ \* \* \*"$')
+        self.assertRegex(timer, r"(?m)^        run: gh workflow run antt\.yml --ref main -f whole=true$")
+        self.assertRegex(text, r"(?m)^  workflow_dispatch:\n    inputs:\n      whole:\n(        .*\n)*        type: boolean\n        default: false$")
+        self.assertIn("          WHOLE: ${{ inputs.whole }}\n", changes)
+        # No other run started by hand, and no push, waits in its group and takes its place.
+        group = re.search(r"(?m)^  group: antt-\$\{\{ (.+) \}\}$", text)[1]
+        self.assertRegex(group, r"github\.event_name == 'push' && 'main-push' \|\| inputs\.whole && format\('\{0\}-whole', github\.ref\) \|\| github\.ref$")
 
 
 if __name__ == "__main__":
