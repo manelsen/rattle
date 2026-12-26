@@ -66,6 +66,14 @@ theorem decodeReadS32Neg :
      | .ok (v, _) => v == BitVec.ofInt 32 (-123456)
      | _ => false) = true := by decide
 
+-- `memory.size` then `end`: the reserved byte is one byte. The kernel does not unfold `readExpr`, so the build runs these.
+def readsMemorySize (bytes : List UInt8) : Bool :=
+  isOk (readExpr 4 false { bytes := bytesOf bytes, pos := 0, limit := bytes.length })
+
+#guard readsMemorySize [0x3F, 0x00, 0x0B]
+
+#guard !readsMemorySize [0x3F, 0x80, 0x00, 0x0B]
+
 -- Out-of-order sections (Function section 3 before Type section 1) must be malformed
 def outOfOrderBytes : ByteArray :=
   bytesOf [

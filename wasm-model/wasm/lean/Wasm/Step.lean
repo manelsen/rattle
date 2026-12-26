@@ -174,7 +174,8 @@ def popN (n : Nat) (vals : List Val) : Option (List Val × List Val) :=
   else some ((vals.take n).reverse, vals.drop n)
 
 /-- Branch to label depth `l` within the current activation (or return from the function if `l == labels.length`). -/
-def doBranch (store : Store) (fr : Activation) (restFrames : List Activation) (l : Nat) : StepResult :=
+def doBranch (cfg : Config) (fr : Activation) (restFrames : List Activation) (l : Nat) : StepResult :=
+  let store := cfg.store
   if l < fr.labels.length then
     -- Drop `l` inner labels and target label at index `l`
     match fr.labels.drop l with
@@ -191,7 +192,7 @@ def doBranch (store : Store) (fr : Activation) (restFrames : List Activation) (l
             vals := carried.reverse
             labels := target :: outerLabels
           }
-          .stepped { store, frames := fr' :: restFrames }
+          .stepped { cfg with frames := fr' :: restFrames }
         else
           -- Exit block/if with carried results pushed onto `outerStack`
           let fr' : Activation := {
@@ -200,7 +201,7 @@ def doBranch (store : Store) (fr : Activation) (restFrames : List Activation) (l
             vals := carried.reverse ++ target.outerStack
             labels := outerLabels
           }
-          .stepped { store, frames := fr' :: restFrames }
+          .stepped { cfg with frames := fr' :: restFrames }
   else if l == fr.labels.length then
     -- Branch to function-level label == return
     match popN fr.returnArity fr.vals with
@@ -210,7 +211,7 @@ def doBranch (store : Store) (fr : Activation) (restFrames : List Activation) (l
       | [] => .halted store results
       | caller :: more =>
         let caller' := { caller with vals := results.reverse ++ caller.vals }
-        .stepped { store, frames := caller' :: more }
+        .stepped { cfg with frames := caller' :: more }
   else
     .trapped store "invalid branch target"
 
@@ -389,12 +390,12 @@ def step (cfg : Config) : StepResult :=
               }
               .stepped { cfg with frames := fr' :: restFrames }
         | _ => .trapped cfg.store "type mismatch on if condition"
-      | .br l => doBranch cfg.store frNext restFrames l
+      | .br l => doBranch cfg frNext restFrames l
       | .brIf l =>
         match fr.vals with
         | .i32 cond :: vals' =>
           let fr' := { frNext with vals := vals' }
-          if cond != 0 then doBranch cfg.store fr' restFrames l
+          if cond != 0 then doBranch cfg fr' restFrames l
           else .stepped { cfg with frames := fr' :: restFrames }
         | _ => .trapped cfg.store "type mismatch on br_if"
       | .brTable labels default =>
@@ -404,9 +405,9 @@ def step (cfg : Config) : StepResult :=
           let target := match labels[idx.toNat]? with
             | some l => l
             | none => default
-          doBranch cfg.store fr' restFrames target
+          doBranch cfg fr' restFrames target
         | _ => .trapped cfg.store "type mismatch on br_table"
-      | .return_ => doBranch cfg.store frNext restFrames fr.labels.length
+      | .return_ => doBranch cfg frNext restFrames fr.labels.length
       | .call x =>
         match fr.modInst.funcAddrs[x]? with
         | none => .trapped cfg.store "unknown function index"

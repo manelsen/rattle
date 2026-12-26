@@ -56,7 +56,7 @@ untrusted inputs.
 
 Build the model, tests, and `wasm-run` executable:
 
-    cd lean && lake build
+    (cd lean && lake build)
 
 Run the official spec tests against a `WebAssembly/testsuite` checkout:
 

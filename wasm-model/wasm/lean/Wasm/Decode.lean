@@ -465,11 +465,13 @@ where
       | 0x3D => do let a ← readMemArg; go f (.i64Store16 a :: acc)
       | 0x3E => do let a ← readMemArg; go f (.i64Store32 a :: acc)
       | 0x3F => do
-        let m ← readU32
+        -- One reserved byte, not a LEB128 index: `80 00` is no other way to write it.
+        let m ← readByte
         if m != 0 then failUnsupported "non-zero memory index (multi-memory proposal)"
         else go f (.memorySize 0 :: acc)
       | 0x40 => do
-        let m ← readU32
+        -- One reserved byte, not a LEB128 index: `80 00` is no other way to write it.
+        let m ← readByte
         if m != 0 then failUnsupported "non-zero memory index (multi-memory proposal)"
         else go f (.memoryGrow 0 :: acc)
       | 0x41 => do let v ← readS32; go f (.i32Const v :: acc)

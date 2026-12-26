@@ -215,4 +215,12 @@ def recurseStore : Store := {
 theorem execStackExhaustion :
     trapsOnExport recurseStore recurseModInst "boom" [] "call stack exhausted" 200 8 = true := by decide
 
+-- A branch keeps the call depth limit of the configuration
+def branchThenRecurseStore : Store := {
+  funcs := #[.wasm ftVoid recurseModInst [] [.block .empty [.br 0], .call 0]]
+}
+
+theorem execBranchKeepsCallDepth :
+    trapsOnExport branchThenRecurseStore recurseModInst "boom" [] "call stack exhausted" 40 1 = true := by decide
+
 end WasmTest

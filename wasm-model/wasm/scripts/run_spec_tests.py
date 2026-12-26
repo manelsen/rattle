@@ -91,7 +91,8 @@ SKIP_FILES = {
     "names.wast": None,
 }
 
-SUMMARY_RE = re.compile(r"SUMMARY passed=(\d+) failed=(\d+) skipped=(\d+)(?: invalid_at_decode=(\d+))?")
+# The last line of the output, whole: a diagnostic above it can quote any text of the script.
+SUMMARY_RE = re.compile(r"(?:^|\n)SUMMARY passed=(\d+) failed=(\d+) skipped=(\d+)(?: invalid_at_decode=(\d+))?\s*\Z")
 
 
 def skip_reason_for(name: str):
@@ -122,6 +123,10 @@ def main() -> int:
     wast_files = sorted(args.testsuite.glob("*.wast"))
     if args.filter:
         wast_files = [p for p in wast_files if args.filter in p.name]
+    if not wast_files:
+        print(f"error: no .wast file to run in {args.testsuite}"
+              + (f" with {args.filter!r} in its name" if args.filter else ""), file=sys.stderr)
+        return 2
 
     total_passed = 0
     total_failed = 0

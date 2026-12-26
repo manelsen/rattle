@@ -93,7 +93,8 @@ def parseIntStr (w : Nat) (s : String) : Option (BitVec w) :=
 
 inductive ExpectedVal where
   | exact (v : Val)
-  | nanAny (is64 : Bool)
+  | nanCanonical (is64 : Bool)
+  | nanArithmetic (is64 : Bool)
   | unsupported (reason : String)
 
 def parseArgVal (j : Json) : Except String Val := do
@@ -137,12 +138,10 @@ def parseExpectedVal (j : Json) : ExpectedVal :=
         | some v => .exact (.i64 v)
         | none => .unsupported s!"non-numeric i64 expected: {s}"
       | .error _ => .unsupported "missing i64 expected value"
-    -- Both "nan:canonical" and "nan:arithmetic" accept any NaN while
-    -- floating-point arithmetic is out of scope; when float arithmetic is
-    -- added, "nan:canonical" will need an exact canonical payload check.
     | "f32" =>
       match j.getObjValAs? String "value" with
-      | .ok "nan:canonical" | .ok "nan:arithmetic" => .nanAny false
+      | .ok "nan:canonical" => .nanCanonical false
+      | .ok "nan:arithmetic" => .nanArithmetic false
       | .ok s =>
         match parseIntStr 32 s with
         | some v => .exact (.f32 v)
@@ -150,7 +149,8 @@ def parseExpectedVal (j : Json) : ExpectedVal :=
       | .error _ => .unsupported "missing f32 expected value"
     | "f64" =>
       match j.getObjValAs? String "value" with
-      | .ok "nan:canonical" | .ok "nan:arithmetic" => .nanAny true
+      | .ok "nan:canonical" => .nanCanonical true
+      | .ok "nan:arithmetic" => .nanArithmetic true
       | .ok s =>
         match parseIntStr 64 s with
         | some v => .exact (.f64 v)
@@ -158,21 +158,33 @@ def parseExpectedVal (j : Json) : ExpectedVal :=
       | .error _ => .unsupported "missing f64 expected value"
     | other => .unsupported s!"unsupported expected value type: {other}"
 
-def isF32NaN (bits : BitVec 32) : Bool :=
-  let exp := (bits.toNat >>> 23) &&& 0xFF
-  let frac := bits.toNat &&& 0x7FFFFF
-  exp == 0xFF && frac != 0
+/-- A canonical NaN has only the quiet bit in its payload; its sign is free. -/
+def isF32CanonicalNaN (bits : BitVec 32) : Bool :=
+  bits &&& 0x7FFFFFFF == 0x7FC00000
 
-def isF64NaN (bits : BitVec 64) : Bool :=
-  let exp := (bits.toNat >>> 52) &&& 0x7FF
-  let frac := bits.toNat &&& 0xFFFFFFFFFFFFF
-  exp == 0x7FF && frac != 0
+/-- An arithmetic NaN has the quiet bit; the rest of its payload is free. -/
+def isF32ArithmeticNaN (bits : BitVec 32) : Bool :=
+  bits &&& 0x7FC00000 == 0x7FC00000
+
+def isF64CanonicalNaN (bits : BitVec 64) : Bool :=
+  bits &&& 0x7FFFFFFFFFFFFFFF == 0x7FF8000000000000
+
+def isF64ArithmeticNaN (bits : BitVec 64) : Bool :=
+  bits &&& 0x7FF8000000000000 == 0x7FF8000000000000
+
+-- The payload 1 beside the quiet bit is arithmetic and not canonical; without the quiet bit it is neither.
+example : isF32CanonicalNaN 0xFFC00000 && !isF32CanonicalNaN 0x7FC00001 &&
+    isF32ArithmeticNaN 0x7FC00001 && !isF32ArithmeticNaN 0x7F800001 = true := by decide
+example : isF64CanonicalNaN 0xFFF8000000000000 && !isF64CanonicalNaN 0x7FF8000000000001 &&
+    isF64ArithmeticNaN 0x7FF8000000000001 && !isF64ArithmeticNaN 0x7FF0000000000001 = true := by decide
 
 def matchesExpected (actual : Val) (exp : ExpectedVal) : Bool :=
   match actual, exp with
   | v, .exact e => v == e
-  | .f32 b, .nanAny false => isF32NaN b
-  | .f64 b, .nanAny true => isF64NaN b
+  | .f32 b, .nanCanonical false => isF32CanonicalNaN b
+  | .f64 b, .nanCanonical true => isF64CanonicalNaN b
+  | .f32 b, .nanArithmetic false => isF32ArithmeticNaN b
+  | .f64 b, .nanArithmetic true => isF64ArithmeticNaN b
   | _, _ => false
 
 def lookupTargetMod (st : SpecState) (modName? : Option String) : Except String ModuleInst :=
@@ -191,7 +203,8 @@ def lookupTargetMod (st : SpecState) (modName? : Option String) : Except String 
 
 inductive ActionResult where
   | ok (store : Store) (vals : List Val)
-  | trap (msg : String)
+  /-- What was written before the trap stays written, so the store comes back too. -/
+  | trap (store : Store) (msg : String)
   | outOfFuel
   | skip (reason : String)
   | err (msg : String)
@@ -221,7 +234,7 @@ def runAction (st : SpecState) (action : Json) (fuel : Nat) : ActionResult :=
             | some (.func addr) =>
               match invokeFuncAddr st.store addr args fuel with
               | .ok store' res => .ok store' res
-              | .trap _ msg => .trap msg
+              | .trap store' msg => .trap store' msg
               | .unsupported _ msg => .skip msg
               | .outOfFuel _ => .outOfFuel
             | _ => .err s!"unknown exported function: {field}"
@@ -407,7 +420,12 @@ def main (args : List String) : IO UInt32 := do
       let name? := (cmd.getObjValAs? String "name").toOption
       match lookupTargetMod st name? with
       | .ok mi =>
-        st := { st with registered := (asName, mi) :: st.registered, passed := st.passed + 1 }
+        st := { st with
+          registered := (asName, mi) :: st.registered
+          -- The name now means this module, whatever it meant before.
+          skippedRegistered := st.skippedRegistered.filter (·.1 != asName)
+          passed := st.passed + 1
+        }
       | .error msg =>
         if msg.startsWith "SKIP:" then
           let reason := (msg.drop 5).toString
@@ -426,8 +444,8 @@ def main (args : List String) : IO UInt32 := do
         match runAction st act fuel with
         | .ok store' _ => st := { st with store := store', passed := st.passed + 1 }
         | .skip _ => st := { st with skipped := st.skipped + 1 }
-        | .trap msg =>
-          st := { st with failed := st.failed + 1 }
+        | .trap store' msg =>
+          st := { st with store := store', failed := st.failed + 1 }
           IO.println s!"FAIL line {line}: action trapped: {msg}"
         | .outOfFuel =>
           st := { st with failed := st.failed + 1 }
@@ -460,8 +478,8 @@ def main (args : List String) : IO UInt32 := do
             else
               st := { st with store := store', failed := st.failed + 1 }
               IO.println s!"FAIL line {line}: assert_return mismatch: actual={repr actual}"
-          | .trap msg =>
-            st := { st with failed := st.failed + 1 }
+          | .trap store' msg =>
+            st := { st with store := store', failed := st.failed + 1 }
             IO.println s!"FAIL line {line}: assert_return trapped: {msg}"
           | .outOfFuel =>
             st := { st with failed := st.failed + 1 }
@@ -476,7 +494,8 @@ def main (args : List String) : IO UInt32 := do
       | .ok act =>
         let expectedText := (cmd.getObjValAs? String "text").toOption.getD ""
         match runAction st act fuel with
-        | .trap actualMsg =>
+        | .trap store' actualMsg =>
+          st := { st with store := store' }
           if expectedText.isEmpty || actualMsg.startsWith expectedText then
             st := { st with passed := st.passed + 1 }
           else
@@ -499,7 +518,8 @@ def main (args : List String) : IO UInt32 := do
       | .ok act =>
         let expectedText := (cmd.getObjValAs? String "text").toOption.getD "call stack exhausted"
         match runAction st act fuel with
-        | .trap actualMsg =>
+        | .trap store' actualMsg =>
+          st := { st with store := store' }
           if actualMsg == "call stack exhausted" && actualMsg.startsWith expectedText then
             st := { st with passed := st.passed + 1 }
           else

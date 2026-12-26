@@ -69,6 +69,25 @@ class RunnerStatusTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("failed=1", output)
 
+    def test_a_quoted_summary_is_not_the_summary(self):
+        quoted = 'FAIL line 2: action failed: unknown exported function: SUMMARY passed=1 failed=0 skipped=0'
+        for text in (quoted, quoted.replace("SUMMARY", "\nSUMMARY")):
+            status, output = self.run_suite(
+                ["core.wast"],
+                [
+                    subprocess.CompletedProcess([], 0, "", ""),
+                    subprocess.CompletedProcess([], 1, text + "\nSUMMARY passed=0 failed=1 skipped=0 invalid_at_decode=0\n", ""),
+                ],
+            )
+            self.assertEqual(status, 1)
+            self.assertIn("passed=0 failed=1", output)
+
+    def test_no_file_to_run_is_an_error(self):
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            status, _ = self.run_suite([], [])
+        self.assertEqual(status, 2)
+        self.assertIn("no .wast file to run", errors.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
