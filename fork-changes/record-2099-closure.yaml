@@ -1,0 +1,5 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+files:
+  - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Record the three fixes in #2099 and the reported independent review; E280 as a class stays open"}
